@@ -1,0 +1,50 @@
+# Breath Runner
+
+A breathing-controlled runner for the Presage SmartSpectra SDK Challenge. Inhale and the runner rises, exhale and it glides. A steady rhythm fills the calm meter, so the runner goes fast and glows. Erratic breathing makes it stumble.
+
+For fun and general wellness only. Not a medical device. See [CONSENT_AND_DATA.md](CONSENT_AND_DATA.md).
+
+## Where is the SmartSpectra integration?
+
+**`src/smartspectra.js`** holds every SDK call the renderer makes (constructor, events, `start`/`stop`/`destroy`, `decodeMetrics`). Three more SDK lines are in `src/main.js`: the SDK preload, `bindSmartSpectraIpc(win)`, and the packaged native path. Everything else is SDK-free.
+
+Only documented API is used: `@smartspectra/node-sdk/main`, `/preload`, `/renderer`, `/messages`.
+
+## Setup (Windows x64)
+
+Requires Node 20+ and a webcam.
+
+```bash
+npm install
+copy .env.example .env      # then set SMARTSPECTRA_API_KEY (key from https://physiology.presagetech.com/)
+npm start
+```
+
+`npm start` bundles the renderer with esbuild and launches Electron. `.env` is git-ignored. Demo mode works without a key.
+
+## How to play
+
+1. **Demo mode** (no camera): simulated breathing. Keys `1` calm, `2` too fast, `3` erratic.
+2. **Play with camera**: read the consent screen, agree, then sit still for the 30 second warm-up. Hints for lighting, motion and face not visible appear on screen. The game starts once confidence is above 0.
+3. HUD shows breathing rate, confidence and camera status. **Stop camera** is always visible.
+
+Game rules (tunable in `src/renderer/calm.js`): steady 6 to 12 breaths/min fills the meter; uneven rate or breath timing drains it and causes a stumble; a weak signal pauses the meter and never penalises you.
+
+## Layout
+
+```
+src/main.js            Electron main: window, permissions, SDK binding, graceful exit
+src/app-preload.js     tiny bridge: API key (after consent) and shutdown handshake
+src/smartspectra.js    ALL renderer-side SmartSpectra SDK usage
+src/renderer/app.js    screens, HUD, game loop
+src/renderer/calm.js   calm meter and stumble logic
+src/renderer/game.js   canvas game
+src/renderer/demo.js   simulated breathing
+```
+
+## Notes and caveats
+
+- Requests breathing metrics only. Telemetry is opt-in on the consent screen (`enableTelemetry` defaults to true in the SDK; this app sets it false unless ticked).
+- The renderer SDK needs the API key in the renderer process. Fine for a challenge demo; for a public release, use a backend or OAuth-style flow.
+- Packaging: `npm run dist:win` (electron-builder). Place `.env` next to the exe.
+- Not yet tested on a real webcam or in a live Electron window. Logic, protobuf decoding and the bundle build were checked. See below.

@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <!-- worker-src must allow blob: (the SmartSpectra renderer SDK runs a Web Worker
+         from a blob: URL). media-src blob: lets the camera preview <video> play. -->
+    <meta http-equiv="Content-Security-Policy"
+          content="default-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; media-src blob:; img-src 'self' data:;">
+    <title>Breath Runner</title>
+    <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+    <header class="topbar">
+        <div class="brand">Breath Runner</div>
+        <div class="topbar-right">
+            <span id="cam-status" class="pill pill-off" title="Camera status">Camera: off</span>
+            <!-- Always visible. Enabled whenever the camera is on or starting. -->
+            <button id="btn-stop-camera" class="btn btn-stop" type="button" disabled>Stop camera</button>
+        </div>
+    </header>
+
+    <div id="banner" class="banner" hidden role="alert"></div>
+
+    <main>
+        <!-- MENU ----------------------------------------------------------- -->
+        <section id="screen-menu" class="screen">
+            <div class="card center">
+                <h1>Breath Runner</h1>
+                <p class="lead">Run with your breathing. Inhale and your runner rises. Exhale and it glides.
+                   Keep a steady rhythm to fill the calm meter and go fast and glowing.</p>
+                <div class="row">
+                    <button id="btn-play-camera" class="btn btn-primary" type="button">Play with camera</button>
+                    <button id="btn-play-demo" class="btn" type="button">Demo mode (no camera)</button>
+                </div>
+                <p id="key-warning" class="small warn" hidden>
+                    No API key found. Copy <code>.env.example</code> to <code>.env</code> and set
+                    <code>SMARTSPECTRA_API_KEY</code>, then restart. Demo mode works without a key.
+                </p>
+                <p class="small muted">Game target: a steady 6 to 12 breaths per minute. Camera mode asks for your consent first.</p>
+            </div>
+        </section>
+
+        <!-- CONSENT -------------------------------------------------------- -->
+        <section id="screen-consent" class="screen" hidden>
+            <div class="card">
+                <h2>Before the camera starts</h2>
+                <dl class="consent">
+                    <dt>What is read</dt>
+                    <dd>Your webcam video is analysed on this computer by the Presage SmartSpectra SDK to estimate
+                        your breathing movement and breathing rate. Only breathing is requested. Nothing else
+                        (pulse, face metrics) is requested.</dd>
+
+                    <dt>Video is not stored</dt>
+                    <dd>This game never records, saves or uploads video or images. Frames are processed in
+                        memory and discarded. The preview you see is shown only on this screen.</dd>
+
+                    <dt>What leaves this device</dt>
+                    <dd>The SDK contacts Presage's servers to check the API key and subscription. Frames
+                        and your breathing values are not sent. Optional <strong>SDK telemetry</strong>
+                        (session summaries such as device model, OS, frame-rate statistics and counts of
+                        lighting or motion warnings) is <strong>off unless you tick the box below</strong>.
+                        Presage notes it is tied to the app's account and should not be considered anonymous.
+                        Details in <code>CONSENT_AND_DATA.md</code>.</dd>
+
+                    <dt>How to stop</dt>
+                    <dd>Click <strong>Stop camera</strong> (top right, always visible), or close the window.
+                        Both stop the camera and shut the SDK down. Your camera's indicator light should turn off.</dd>
+                </dl>
+
+                <label class="check">
+                    <input id="chk-telemetry" type="checkbox">
+                    <span>Also allow SDK telemetry (optional, default off)</span>
+                </label>
+                <label class="check">
+                    <input id="chk-consent" type="checkbox">
+                    <span>I understand and agree to turn on my camera for this game.</span>
+                </label>
+
+                <p class="small muted">Breath Runner is a game for fun and general wellness. It is not a medical
+                    device and does not diagnose, treat or monitor any condition.</p>
+
+                <div class="row">
+                    <button id="btn-consent-back" class="btn" type="button">Back</button>
+                    <button id="btn-consent-accept" class="btn btn-primary" type="button" disabled>Agree and start camera</button>
+                </div>
+            </div>
+        </section>
+
+        <!-- CALIBRATION ---------------------------------------------------- -->
+        <section id="screen-calibration" class="screen" hidden>
+            <div class="card calib">
+                <div class="calib-left">
+                    <h2 id="calib-title">Sit still and breathe</h2>
+                    <div class="ring-wrap">
+                        <svg viewBox="0 0 120 120" class="ring" aria-hidden="true">
+                            <circle cx="60" cy="60" r="52" class="ring-bg"></circle>
+                            <circle id="ring-fg" cx="60" cy="60" r="52" class="ring-fg"></circle>
+                        </svg>
+                        <div class="ring-text"><span id="calib-seconds">30</span><small>seconds</small></div>
+                    </div>
+                    <p id="calib-sub" class="lead">Breathe naturally. The sensor needs about 30 seconds to warm up.</p>
+                </div>
+                <div class="calib-right">
+                    <div class="preview"><video id="preview-calib" autoplay playsinline muted></video>
+                        <div id="preview-placeholder" class="preview-ph">Starting camera...</div></div>
+                    <div class="chips">
+                        <span id="chip-lighting" class="chip">Lighting</span>
+                        <span id="chip-motion" class="chip">Motion</span>
+                        <span id="chip-face" class="chip">Face</span>
+                    </div>
+                    <p id="calib-hint" class="hint hint-info">Waiting for the camera...</p>
+                    <ul class="tips small muted">
+                        <li>Even light on your face, no bright window behind you.</li>
+                        <li>One face centered, upper chest visible. Keep the camera still.</li>
+                        <li>Stay still and avoid talking.</li>
+                    </ul>
+                </div>
+                <div class="row full">
+                    <button id="btn-calib-cancel" class="btn" type="button">Cancel</button>
+                </div>
+            </div>
+        </section>
+
+        <!-- GAME ----------------------------------------------------------- -->
+        <section id="screen-game" class="screen" hidden>
+            <div class="game-wrap">
+                <canvas id="game" aria-label="Breath Runner game"></canvas>
+
+                <div class="hud hud-left">
+                    <div class="hud-item"><span class="hud-label">Breathing rate</span>
+                        <span class="hud-value"><span id="hud-rate">--</span> <small>breaths/min</small></span></div>
+                    <div class="hud-item"><span class="hud-label">Confidence</span>
+                        <span class="hud-value"><span id="hud-conf">--</span><small>%</small></span></div>
+                    <div class="hud-item"><span class="hud-label">Camera</span>
+                        <span class="hud-value" id="hud-camera">--</span></div>
+                </div>
+
+                <div class="hud hud-top">
+                    <div class="meter-label">Calm meter <span id="hud-mode" class="muted"></span></div>
+                    <div class="meter"><div id="meter-fill" class="meter-fill"></div></div>
+                </div>
+
+                <div class="hud hud-right">
+                    <div class="hud-item"><span class="hud-label">Score</span><span class="hud-value" id="hud-score">0</span></div>
+                    <div class="hud-item"><span class="hud-label">Distance</span><span class="hud-value"><span id="hud-dist">0</span> <small>m</small></span></div>
+                    <div class="preview preview-mini" id="mini-preview-wrap"><video id="preview-game" autoplay playsinline muted></video></div>
+                </div>
+
+                <div id="game-hint" class="hint hint-info game-hint">Signal OK</div>
+            </div>
+
+            <div class="game-controls">
+                <div id="demo-controls" class="row" hidden>
+                    <span class="muted small">Simulated breathing:</span>
+                    <button class="btn btn-small" data-demo="calm" type="button">1 Calm</button>
+                    <button class="btn btn-small" data-demo="fast" type="button">2 Too fast</button>
+                    <button class="btn btn-small" data-demo="erratic" type="button">3 Erratic</button>
+                </div>
+                <div class="row">
+                    <label class="check small"><input id="chk-flip" type="checkbox"><span>Flip waveform (if the runner rises on exhale)</span></label>
+                    <button id="btn-end-run" class="btn btn-small" type="button">End run</button>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <footer class="foot">
+        For fun and general wellness only. Not a medical device. No diagnosis, treatment or health advice.
+    </footer>
+
+    <script src="./dist/renderer.bundle.js"></script>
+</body>
+</html>
