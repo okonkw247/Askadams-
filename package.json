@@ -1,0 +1,47 @@
+{
+  "name": "breath-runner",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Breath Runner: a wellness and fun game driven by your breathing, built on the Presage SmartSpectra Node/Electron SDK.",
+  "main": "src/main.js",
+  "scripts": {
+    "build": "esbuild src/renderer/app.js --bundle --outfile=dist/renderer.bundle.js --platform=browser --format=iife --log-level=warning",
+    "start": "npm run build && electron .",
+    "dist:win": "npm run build && electron-builder --win --x64"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@smartspectra/node-sdk": "^3.5.0",
+    "dotenv": "^18.0.0"
+  },
+  "devDependencies": {
+    "electron": "^43.8.1",
+    "electron-builder": "^26.6.0",
+    "esbuild": "^0.25.0"
+  },
+  "build": {
+    "appId": "com.example.breathrunner",
+    "productName": "Breath Runner",
+    "files": [
+      "src/**",
+      "index.html",
+      "styles.css",
+      "dist/**",
+      "node_modules/**",
+      "!node_modules/@smartspectra/node-sdk-*/**",
+      "!node_modules/@smartspectra/node-sdk/scripts/**",
+      "!node_modules/@smartspectra/node-sdk/test/**",
+      "!node_modules/@smartspectra/node-sdk/samples/**",
+      "!node_modules/@smartspectra/node-sdk/prebuilds/**"
+    ],
+    "win": {
+      "target": "nsis",
+      "extraResources": [
+        { "from": "node_modules/@smartspectra/node-sdk-win32-${arch}/", "to": "smartspectra" }
+      ]
+    },
+    "asar": true
+  }
+}
