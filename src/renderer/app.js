@@ -10,6 +10,8 @@ const {
 const { createDemoSource } = require('./demo');
 const { CalmTracker } = require('./calm');
 const { Game } = require('./game');
+const { createAudio } = require('./audio');
+const { RunStats, formatTime, recordScore } = require('./stats');
 
 const $ = (id) => document.getElementById(id);
 const bridge = window.breathRunner || null; // set by src/app-preload.js
@@ -20,7 +22,17 @@ const els = {
         consent: $('screen-consent'),
         calibration: $('screen-calibration'),
         lowfps: $('screen-lowfps'),
+        summary: $('screen-summary'),
         game: $('screen-game'),
+    },
+    pacer: $('pacer'),
+    chkSound: $('chk-sound'),
+    chkPacer: $('chk-pacer'),
+    sum: {
+        badge: $('sum-badge'), score: $('sum-score'), dist: $('sum-dist'), gates: $('sum-gates'),
+        orbs: $('sum-orbs'), calm: $('sum-calm'), streak: $('sum-streak'), rate: $('sum-rate'),
+        time: $('sum-time'), chart: $('sum-chart'), scores: $('sum-scores'),
+        btnMenu: $('btn-sum-menu'), btnAgain: $('btn-sum-again'),
     },
     lowfpsAttempt: $('lowfps-attempt'),
     btnLowfpsRetry: $('btn-lowfps-retry'),
@@ -68,6 +80,12 @@ const INIT_FRAME_INTERVAL_MS = 250; // loop rate while the camera is initializin
 
 const calm = new CalmTracker();
 const game = new Game(els.canvas);
+const audio = createAudio();
+const runStats = new RunStats();
+const MIN_RECORDED_RUN_S = 5;  // shorter runs are not added to the high-score list
+let lastKind = null;           // 'camera' | 'demo' of the run that just ended (for Play again)
+let prevMeter = 0;
+let prevStumbling = false;
 
 let screen = 'menu';
 let kind = null;              // 'camera' | 'demo' | null
@@ -109,6 +127,9 @@ function show(name) {
         game.resize(); // canvas has no size while hidden
         els.demoControls.hidden = kind !== 'demo';
         els.miniPreview.hidden = kind !== 'camera';
+        els.pacer.hidden = !els.chkPacer.checked;
+    } else {
+        audio.setBreath(0, false); // fade the breath tone out whenever the game screen is left
     }
     syncPreviews();
 }
@@ -370,8 +391,71 @@ function retryCamera() {
 
 function enterGame() {
     game.reset();
+    runStats.reset();
     calm.meter = 0;
+    prevMeter = 0;
+    prevStumbling = false;
     show('game');
+}
+
+// --- run summary -------------------------------------------------------------
+function drawSummaryChart(series) {
+    const c = els.sum.chart.getContext('2d');
+    const w = els.sum.chart.width;
+    const h = els.sum.chart.height;
+    c.clearRect(0, 0, w, h);
+    c.strokeStyle = 'rgba(140,170,255,0.2)';
+    c.lineWidth = 1;
+    for (const f of [0.25, 0.5, 0.75]) { c.beginPath(); c.moveTo(0, h * f); c.lineTo(w, h * f); c.stroke(); }
+    if (series.length < 2) return;
+    c.strokeStyle = '#5ee1ff';
+    c.fillStyle = 'rgba(94,225,255,0.15)';
+    c.lineWidth = 2;
+    c.beginPath();
+    series.forEach((v, i) => {
+        const x = (i / (series.length - 1)) * (w - 4) + 2;
+        const y = h - 4 - (v / 100) * (h - 8);
+        if (i === 0) c.moveTo(x, y); else c.lineTo(x, y);
+    });
+    c.stroke();
+    c.lineTo(w - 2, h - 2); c.lineTo(2, h - 2); c.closePath(); c.fill();
+}
+
+function showSummary(s) {
+    const recorded = s.time >= MIN_RECORDED_RUN_S;
+    const result = recorded ? recordScore(s.score) : { scores: [], rank: null };
+    els.sum.score.textContent = String(s.score);
+    els.sum.dist.textContent = `${s.distance} m`;
+    els.sum.gates.textContent = `${s.gatesPassed} / ${s.gatesTotal}`;
+    els.sum.orbs.textContent = String(s.orbs);
+    els.sum.calm.textContent = `${formatTime(s.calmTime)} (${Math.round(s.calmPct)}%)`;
+    els.sum.streak.textContent = formatTime(s.bestStreak);
+    els.sum.rate.textContent = s.avgCalmRate == null ? '--' : `${s.avgCalmRate.toFixed(1)}/min`;
+    els.sum.time.textContent = formatTime(s.time);
+    els.sum.badge.textContent = !recorded ? 'Short run, not added to the high scores.'
+        : result.rank === 1 ? 'New high score!'
+        : result.rank ? `You made the top ${result.scores.length}. Rank ${result.rank}.`
+        : 'Good run. Try again to beat your best.';
+    els.sum.scores.textContent = '';
+    result.scores.forEach((e, i) => {
+        const line = document.createElement('div');
+        line.textContent = `${i + 1}. ${e.score} (${e.date})`;
+        if (result.rank === i + 1) line.className = 'me';
+        els.sum.scores.appendChild(line);
+    });
+    drawSummaryChart(s.series);
+    show('summary');
+}
+
+// Ends the run: builds the summary from the live game state, stops the camera /
+// demo (sdk.stop() + sdk.destroy()), then shows the summary. Outside the game
+// screen there is nothing to summarise, so go straight to the menu.
+async function finishRun(bannerText) {
+    const summary = screen === 'game' ? runStats.summary(game) : null;
+    lastKind = kind;
+    await endSession();
+    if (bannerText) setBanner(bannerText, 'info');
+    if (summary) showSummary(summary); else goMenu();
 }
 
 // --- per-frame updates -------------------------------------------------------
@@ -428,9 +512,22 @@ function frame(nowMs) {
         }
     } else if (screen === 'game') {
         const st = calm.update(dt, Date.now() / 1000);
+        runStats.update(dt, st);
         game.update(dt, st, nowMs);
         game.draw(nowMs);
         updateHud(nowMs, st);
+
+        // Sound: tone follows the runner's height; short effects for events.
+        audio.setBreath(game.height, true);
+        for (const ev of game.drainEvents()) {
+            if (ev === 'orb') audio.orb();
+            else if (ev === 'gate-pass') audio.gatePass();
+            else if (ev === 'gate-hit') audio.gateHit();
+        }
+        if (st.stumbling && !prevStumbling) audio.stumble();
+        if ((prevMeter < 50 && st.meter >= 50) || (prevMeter < 99.5 && st.meter >= 99.5)) audio.chime();
+        prevMeter = st.meter;
+        prevStumbling = st.stumbling;
     }
     requestAnimationFrame(frame);
 }
@@ -442,16 +539,34 @@ els.btnBack.addEventListener('click', goMenu);
 els.chkConsent.addEventListener('change', () => { els.btnAccept.disabled = !els.chkConsent.checked; });
 els.btnAccept.addEventListener('click', acceptConsent);
 
-els.btnStop.addEventListener('click', async () => {
-    await endSession();
-    setBanner('Camera stopped.', 'info');
-    goMenu();
+// Browsers only start audio after a user gesture.
+document.addEventListener('pointerdown', () => audio.resume());
+document.addEventListener('keydown', () => audio.resume());
+
+els.btnStop.addEventListener('click', () => finishRun('Camera stopped.'));
+els.sum.btnMenu.addEventListener('click', goMenu);
+els.sum.btnAgain.addEventListener('click', () => {
+    if (lastKind === 'demo') startDemo();
+    else if (lastKind === 'camera' && camOpts) retryCamera();
+    else goMenu();
+});
+
+els.chkSound.checked = localStorage.getItem('br.sound') !== '0';
+audio.setMuted(!els.chkSound.checked);
+els.chkSound.addEventListener('change', () => {
+    audio.setMuted(!els.chkSound.checked);
+    localStorage.setItem('br.sound', els.chkSound.checked ? '1' : '0');
+});
+els.chkPacer.checked = localStorage.getItem('br.pacer') !== '0';
+els.chkPacer.addEventListener('change', () => {
+    els.pacer.hidden = !els.chkPacer.checked;
+    localStorage.setItem('br.pacer', els.chkPacer.checked ? '1' : '0');
 });
 els.btnCalibCancel.addEventListener('click', async () => { await endSession(); goMenu(); });
 els.btnLowfpsRetry.addEventListener('click', retryCamera);
 els.btnLowfpsDemo.addEventListener('click', startDemo);
 els.btnLowfpsMenu.addEventListener('click', goMenu);
-els.btnEndRun.addEventListener('click', async () => { await endSession(); goMenu(); });
+els.btnEndRun.addEventListener('click', () => finishRun());
 
 function setDemoMode(mode) {
     if (!demo) return;
