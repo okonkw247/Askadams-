@@ -30,7 +30,7 @@ const els = {
     chkPacer: $('chk-pacer'),
     sum: {
         badge: $('sum-badge'), score: $('sum-score'), dist: $('sum-dist'), gates: $('sum-gates'),
-        orbs: $('sum-orbs'), calm: $('sum-calm'), streak: $('sum-streak'), rate: $('sum-rate'),
+        orbs: $('sum-orbs'), falls: $('sum-falls'), calm: $('sum-calm'), streak: $('sum-streak'), rate: $('sum-rate'),
         time: $('sum-time'), chart: $('sum-chart'), scores: $('sum-scores'),
         btnMenu: $('btn-sum-menu'), btnAgain: $('btn-sum-again'),
     },
@@ -83,6 +83,7 @@ const game = new Game(els.canvas);
 const audio = createAudio();
 const runStats = new RunStats();
 const MIN_RECORDED_RUN_S = 5;  // shorter runs are not added to the high-score list
+const FALL_RESTART_S = 1.8;    // keep in step with game.js
 let lastKind = null;           // 'camera' | 'demo' of the run that just ended (for Play again)
 let prevMeter = 0;
 let prevStumbling = false;
@@ -389,8 +390,24 @@ function retryCamera() {
     beginCamera();
 }
 
+// Touching a pillar ends the attempt. The attempt's score goes on the local
+// top-5 list, then the run starts again from zero (the camera keeps running,
+// so there is no new warm-up).
+function restartAfterFall() {
+    const s = runStats.summary(game);
+    if (s.time >= MIN_RECORDED_RUN_S) recordScore(s.score);
+    const falls = game.falls;
+    game.reset();
+    game.falls = falls;
+    runStats.reset();
+    calm.meter = 0;
+    prevMeter = 0;
+    prevStumbling = false;
+}
+
 function enterGame() {
     game.reset();
+    game.falls = 0;
     runStats.reset();
     calm.meter = 0;
     prevMeter = 0;
@@ -428,6 +445,7 @@ function showSummary(s) {
     els.sum.dist.textContent = `${s.distance} m`;
     els.sum.gates.textContent = `${s.gatesPassed} / ${s.gatesTotal}`;
     els.sum.orbs.textContent = String(s.orbs);
+    els.sum.falls.textContent = String(s.falls);
     els.sum.calm.textContent = `${formatTime(s.calmTime)} (${Math.round(s.calmPct)}%)`;
     els.sum.streak.textContent = formatTime(s.bestStreak);
     els.sum.rate.textContent = s.avgCalmRate == null ? '--' : `${s.avgCalmRate.toFixed(1)}/min`;
@@ -522,8 +540,9 @@ function frame(nowMs) {
         for (const ev of game.drainEvents()) {
             if (ev === 'orb') audio.orb();
             else if (ev === 'gate-pass') audio.gatePass();
-            else if (ev === 'gate-hit') audio.gateHit();
+            else if (ev === 'fall') { audio.gateHit(); audio.stumble(); }
         }
+        if (game.fallen && game.fallT >= FALL_RESTART_S) restartAfterFall();
         if (st.stumbling && !prevStumbling) audio.stumble();
         if ((prevMeter < 50 && st.meter >= 50) || (prevMeter < 99.5 && st.meter >= 99.5)) audio.chime();
         prevMeter = st.meter;

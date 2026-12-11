@@ -50,6 +50,7 @@ class RunStats {
             score: game.score,
             distance: Math.floor(game.distance),
             orbs: game.orbCount,
+            falls: game.falls,
             gatesPassed: game.gatesPassed,
             gatesTotal,
             time: this.time,
