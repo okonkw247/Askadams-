@@ -66,3 +66,7 @@ To see the console log: `set BREATH_DEVTOOLS=1` then `npm start` (PowerShell: `$
 ### Frame rate: what the app can and cannot do
 
 The SDK itself needs roughly 25 fps or more and reports error 14 below that. This threshold is inside the SDK's native code, so the app cannot lower it. What the app does to help: it requests 640x480 at 30 fps, draws the game at about 30 Hz at normal resolution with cheap glow effects (no canvas `shadowBlur`), keeps UI work light while the camera starts, and shows the measured fps in the HUD. If the camera itself only delivers around 20 fps (dim room, slow webcam), the fix is more light, another camera, or demo mode.
+
+### Visual design
+
+The game uses a 2.5D look instead of a 3D engine, so it costs almost nothing while the camera pipeline is running: parallax mountain layers, a perspective floor whose bands scroll at different speeds, shaded stone pillars with bevelled caps and contact shadows, a lit runner with a scarf, dust motes, a foreground layer and a vignette. Every texture is drawn once at start-up (about 70 ms, while you are on the menu) into cached images in `src/renderer/art.js`, and each frame only draws those images.

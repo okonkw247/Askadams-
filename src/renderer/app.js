@@ -639,4 +639,7 @@ window.addEventListener('beforeunload', () => { if (session) void session.stop()
     show('menu');
     updateCamPill();
     requestAnimationFrame(frame);
+    // Build the game textures while the user is still on the menu (the camera is
+    // not running yet, so this one-off ~70 ms cost cannot starve it).
+    setTimeout(() => game.prepareArt(), 200);
 })();
