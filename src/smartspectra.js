@@ -33,8 +33,20 @@ const {
     SmartSpectraSDK,
     ProcessingStatus,
     ValidationCode,
+    SmartSpectraErrorCode,
     breathingMetrics,
 } = require('@smartspectra/node-sdk/renderer');
+
+// Error 14: "sustained low frame rate" (retryable). Usually dim light, because
+// the camera lengthens exposure and drops its frame rate.
+const LOW_FRAME_RATE_CODE = SmartSpectraErrorCode.kSustainedLowFrameRate;
+
+// The SDK's default camera request is 1280x720. Lower resolution is cheaper to
+// process and keeps frame rate up on modest laptops, so we open the camera
+// ourselves and give the stream to the SDK with useMediaStream().
+// "ideal" (not "min"/"exact") so cameras that cannot do 640x480@30 still open.
+const CAMERA_REQUEST = { width: 640, height: 480, frameRate: 30 };
+const FPS_LOG_INTERVAL_MS = 5000;
 const { decodeMetrics } = require('@smartspectra/node-sdk/messages');
 
 // Seconds before breathing confidence rises above 0 (docs: "30 seconds for
@@ -108,6 +120,64 @@ function extractBreathing(decoded) {
     return { trace, rate };
 }
 
+// Opens the camera (video only, no microphone) at CAMERA_REQUEST and logs what
+// the camera actually granted.
+async function acquireCameraStream() {
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+        throw new Error('This environment has no camera API (getUserMedia).');
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+            width: { ideal: CAMERA_REQUEST.width },
+            height: { ideal: CAMERA_REQUEST.height },
+            frameRate: { ideal: CAMERA_REQUEST.frameRate },
+            facingMode: { ideal: 'user' },
+        },
+    });
+    const track = stream.getVideoTracks()[0];
+    const s = track ? track.getSettings() : {};
+    console.log(
+        `[smartspectra] requested ${CAMERA_REQUEST.width}x${CAMERA_REQUEST.height}@${CAMERA_REQUEST.frameRate}fps, ` +
+        `camera granted ${s.width}x${s.height}@${s.frameRate}fps (${track ? track.label : 'no track'})`);
+    return stream;
+}
+
+// Measures the real delivered frame rate (what the camera actually produces,
+// not what was requested) with a detached <video> and logs it periodically.
+// Returns a function that stops the probe.
+function startFpsProbe(stream, onFps) {
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.srcObject = stream;
+    video.play().catch(() => {});
+    if (typeof video.requestVideoFrameCallback !== 'function') {
+        console.warn('[smartspectra] requestVideoFrameCallback unavailable; actual fps will not be logged');
+        return () => { video.srcObject = null; };
+    }
+
+    let frames = 0;
+    let windowStart = performance.now();
+    let stopped = false;
+    const onFrame = (now) => {
+        if (stopped) return;
+        frames += 1;
+        const elapsed = now - windowStart;
+        if (elapsed >= FPS_LOG_INTERVAL_MS) {
+            const fps = (frames * 1000) / elapsed;
+            console.log(`[smartspectra] actual camera frame rate: ${fps.toFixed(1)} fps`
+                + (fps < 25 ? ' (below the ~25 fps the SDK needs)' : ''));
+            if (onFps) onFps(fps);
+            frames = 0;
+            windowStart = now;
+        }
+        video.requestVideoFrameCallback(onFrame);
+    };
+    video.requestVideoFrameCallback(onFrame);
+    return () => { stopped = true; video.srcObject = null; };
+}
+
 /**
  * Create a camera-backed breath source.
  *
@@ -121,6 +191,16 @@ function createCameraSession({ apiKey, enableTelemetry, handlers }) {
     let sdk = null;
     let stopping = null;
     let lastValidationCode = null;
+    let stream = null;       // camera stream we own (the SDK never stops host streams)
+    let stopProbe = null;
+
+    function releaseCamera() {
+        if (stopProbe) { try { stopProbe(); } catch { /* ignore */ } stopProbe = null; }
+        if (stream) {
+            for (const track of stream.getTracks()) { try { track.stop(); } catch { /* already stopped */ } }
+            stream = null;
+        }
+    }
 
     function build() {
         const instance = new SmartSpectraSDK({
@@ -151,10 +231,11 @@ function createCameraSession({ apiKey, enableTelemetry, handlers }) {
             if (out.trace.length || out.rate) handlers.onBreathing(out);
         });
 
-        instance.on('streamAvailable', (stream) => handlers.onStream(stream));
-
         instance.on('error', (code, message, retryable) => {
-            handlers.onError({ code, message, retryable });
+            handlers.onError({
+                code, message, retryable,
+                lowFrameRate: code === LOW_FRAME_RATE_CODE,
+            });
         });
 
         return instance;
@@ -163,10 +244,15 @@ function createCameraSession({ apiKey, enableTelemetry, handlers }) {
     async function start() {
         if (sdk) return;
         lastValidationCode = null;
+        // Open the camera first so a camera failure never leaves a half-built SDK.
+        stream = await acquireCameraStream();
         sdk = build();
         try {
-            // The SDK acquires the front camera itself (getUserMedia) and
-            // emits 'streamAvailable' with the live MediaStream.
+            // Must be called before start(). The host owns this stream, so the
+            // SDK will not emit 'streamAvailable'; we hand the preview up ourselves.
+            sdk.useMediaStream(stream);
+            stopProbe = startFpsProbe(stream, handlers.onFps);
+            handlers.onStream(stream);
             await sdk.start();
         } catch (err) {
             await stop();
@@ -178,7 +264,7 @@ function createCameraSession({ apiKey, enableTelemetry, handlers }) {
     // previous stop is in flight.
     function stop() {
         if (stopping) return stopping;
-        if (!sdk) return Promise.resolve();
+        if (!sdk) { releaseCamera(); return Promise.resolve(); }
         const instance = sdk;
         stopping = (async () => {
             try { await instance.stop(); } catch (err) {
@@ -188,6 +274,7 @@ function createCameraSession({ apiKey, enableTelemetry, handlers }) {
                 console.error('[smartspectra] destroy() failed', err);
             }
             sdk = null;
+            releaseCamera(); // we own the stream, so the camera light only goes off if we stop it
             handlers.onStream(null);
             handlers.onStatus({ status: ProcessingStatus.kIdle, label: 'Idle' });
         })().finally(() => { stopping = null; });
@@ -202,5 +289,6 @@ module.exports = {
     extractBreathing,
     describeValidation,
     SDK_WARMUP_SECONDS,
+    LOW_FRAME_RATE_CODE,
     ProcessingStatus,
 };

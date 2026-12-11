@@ -100,6 +100,9 @@ function createWindow() {
     win.on('closed', () => { win = null; });
 
     win.loadFile(INDEX_HTML);
+
+    // Opt-in: BREATH_DEVTOOLS=1 npm start  shows the console (camera fps log, SDK errors).
+    if (process.env.BREATH_DEVTOOLS === '1') win.webContents.openDevTools({ mode: 'detach' });
 }
 
 function finishShutdown() {
