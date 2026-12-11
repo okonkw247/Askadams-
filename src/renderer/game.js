@@ -105,7 +105,9 @@ class Game {
     }
 
     resize() {
-        const dpr = window.devicePixelRatio || 1;
+        // Draw at CSS resolution (no extra pixels on high-DPI screens): fewer pixels
+        // to fill leaves more CPU for the camera pipeline.
+        const dpr = 1;
         const rect = this.canvas.getBoundingClientRect();
         const w = Math.max(320, Math.floor(rect.width));
         const h = Math.max(180, Math.floor(rect.height || (rect.width * H) / W));
@@ -371,12 +373,13 @@ class Game {
     drawOrbs(c) {
         for (const o of this.orbs) {
             const y = this.orbY(o);
-            c.save();
-            c.shadowColor = 'rgba(255,215,90,0.9)';
-            c.shadowBlur = 18;
+            // Cheap glow: two translucent discs instead of shadowBlur.
+            c.fillStyle = 'rgba(255,215,90,0.12)';
+            c.beginPath(); c.arc(o.x, y, 22, 0, Math.PI * 2); c.fill();
+            c.fillStyle = 'rgba(255,215,90,0.25)';
+            c.beginPath(); c.arc(o.x, y, 16, 0, Math.PI * 2); c.fill();
             c.fillStyle = '#ffd95a';
             c.beginPath(); c.arc(o.x, y, 11, 0, Math.PI * 2); c.fill();
-            c.restore();
         }
     }
 
@@ -409,14 +412,21 @@ class Game {
         c.ellipse(RUNNER_X, GROUND_Y + 6, 26 * (1 - this.height * 0.5), 6, 0, 0, Math.PI * 2);
         c.fill();
 
+        // Glow halo: one radial gradient per frame (shadowBlur on every stroke was
+        // the most expensive drawing in the game). Stronger and wider as the meter fills.
+        const haloR = 26 + glow * 46;
+        const halo = c.createRadialGradient(RUNNER_X, y, 4, RUNNER_X, y, haloR);
+        halo.addColorStop(0, `hsla(${hue}, 100%, 62%, ${0.2 + glow * 0.5})`);
+        halo.addColorStop(1, `hsla(${hue}, 100%, 62%, 0)`);
+        c.fillStyle = halo;
+        c.beginPath(); c.arc(RUNNER_X, y, haloR, 0, Math.PI * 2); c.fill();
+
         c.save();
         c.translate(RUNNER_X, y);
         const lean = Math.max(-0.35, Math.min(0.35, -this.vy * 0.12)); // nose up when rising
         const wobble = stumble > 0 && !this.fallen ? Math.sin(this.clock * 22) * 0.35 * stumble : 0;
         c.rotate(this.fallen ? fallRot : lean + wobble);
 
-        c.shadowColor = `hsla(${hue}, 100%, 60%, ${0.25 + glow * 0.75})`;
-        c.shadowBlur = 8 + glow * 42;
         c.strokeStyle = color;
         c.fillStyle = color;
         c.lineWidth = 7;
