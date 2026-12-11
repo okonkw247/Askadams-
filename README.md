@@ -29,7 +29,7 @@ npm start
 3. HUD shows breathing rate, confidence and camera status. **Stop camera** is always visible.
 
 Extras:
-- **Breath gates:** walls with a gap that alternates high ("breathe in") and low ("breathe out"). Clear them for bonus points. Gates are free when there is no signal.
+- **Breath pillars:** walls with a gap that alternates high ("breathe in") and low ("breathe out"). Clear them for bonus points. Touching a pillar makes the runner fall, and the run restarts from zero after a short pause (the camera keeps running, no new warm-up). Gap spacing follows your breathing pace. Pillars turn ghostly and harmless when there is no signal, so poor lighting never makes you fall.
 - **Sound:** a soft tone follows your breathing, plus short effects for orbs, gates and the calm meter. Toggle with the Sound checkbox. Generated with Web Audio, no audio files.
 - **Pace guide:** a ring that grows for 4.5 s and shrinks for 4.5 s, as an optional game aid.
 - **Run summary:** score, gates, time calm, best calm streak and a meter chart after each run, plus a top-5 list kept in `localStorage` on this computer only. Game stats, not health measurements.

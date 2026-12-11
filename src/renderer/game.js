@@ -19,11 +19,17 @@ const PX_PER_METER = 40;
 // Breath gates: a wall with a gap either HIGH (breathe in to rise through it) or
 // LOW (breathe out to glide through it). Gaps alternate. The gap is generous
 // because the waveform is auto-scaled, and gates are free when there is no signal.
-const GATE_SPACING_PX = 1100;
-const GATE_HALF = 0.24;       // gap half-height as a fraction of the rise range
+// Touching a pillar makes the runner FALL; after a short pause the run restarts
+// from zero. Collision uses the runner's body size, not a single point.
+const GATE_SPACING_PX = 1100;   // used until a breathing rate is known
+const GATE_HALF = 0.3;          // gap half-height as a fraction of the rise range
 const GATE_HIGH = 0.85;
 const GATE_LOW = 0.15;
 const GATE_BONUS = 25;
+const GATE_W = 26;              // pillar width in px
+const RUNNER_HALF_W = 12;
+const RUNNER_HALF_H = 26;
+const FALL_RESTART_S = 1.8;     // pause on the ground before starting again
 
 // Rolling auto-gain: maps raw waveform values to 0..1 using the last few seconds.
 class WaveformNormalizer {
@@ -63,6 +69,7 @@ class Game {
         this.ctx = canvas.getContext('2d');
         this.norm = new WaveformNormalizer();
         this.flip = false;
+        this.falls = 0;           // survives reset(); the app zeroes it when a new game starts
         this.resize = this.resize.bind(this);
         window.addEventListener('resize', this.resize);
         this.resize();
@@ -79,12 +86,14 @@ class Game {
         this.score = 0;
         this.orbs = [];
         this.gates = [];
-        this.gateDist = GATE_SPACING_PX * 0.6; // first gate arrives a little sooner
+        this.gateDist = GATE_SPACING_PX * 1.3; // ~8 s of lead time before the first pillar
         this.gateHigh = true;
         this.gatesPassed = 0;
         this.gatesHit = 0;
-        this.hitT = 0;
-        this.events = [];        // drained by the app: 'gate-pass' | 'gate-hit' | 'orb'
+        this.fallen = false;
+        this.fallT = 0;
+        this.fallStartY = 0;
+        this.events = [];        // drained by the app: 'gate-pass' | 'fall' | 'orb'
         this.particles = [];
         this.nextOrbIn = 1;
         this.runPhase = 0;
@@ -111,7 +120,30 @@ class Game {
         for (const s of samples) this.norm.push(s.v, nowMs);
     }
 
-    get speed() { return BASE_SPEED * this.calm.speedMul * (this.hitT > 0 ? 0.65 : 1); }
+    get speed() { return BASE_SPEED * this.calm.speedMul; }
+
+    gateCenterY(g) { return GROUND_Y - 34 - g.f * MAX_RISE; }
+
+    // Time between gates follows the breathing pace (half a breath), so a steady
+    // rhythm lines up with the alternating high/low gaps.
+    nextGateSpacing(sp) {
+        const rate = this.calm.smoothRate;
+        if (this.calm.mode !== 'no-signal' && Number.isFinite(rate) && rate > 0) {
+            return sp * Math.min(6, Math.max(3, 30 / rate));
+        }
+        return GATE_SPACING_PX;
+    }
+
+    fall(g, ry) {
+        this.fallen = true;
+        this.fallT = 0;
+        this.fallStartY = ry;
+        g.result = 'hit';
+        this.gatesHit += 1;
+        this.falls += 1;
+        this.events.push('fall');
+        this.burst(RUNNER_X, ry, 22, 0);
+    }
 
     /** Returns and clears pending game events (for sound). */
     drainEvents() { const e = this.events; this.events = []; return e; }
@@ -119,6 +151,15 @@ class Game {
     update(dt, calmState, nowMs) {
         this.calm = calmState;
         this.clock += dt;
+
+        // Fallen: the world freezes while the runner lies on the ground. The app
+        // restarts the run once fallT reaches FALL_RESTART_S.
+        if (this.fallen) {
+            this.fallT += dt;
+            for (const p of this.particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt; }
+            this.particles = this.particles.filter((p) => p.life > 0);
+            return;
+        }
 
         // Smooth the waveform into a runner height (fast enough to feel live).
         const target = this.norm.current(this.flip);
@@ -135,34 +176,42 @@ class Game {
         this.runPhase += sp * dt * 0.035;
 
         this.stumbleT = this.calm.stumbling ? this.stumbleT + dt : Math.max(0, this.stumbleT - dt * 2);
-        this.hitT = Math.max(0, this.hitT - dt);
 
         // Gates
         this.gateDist -= sp * dt;
         if (this.gateDist <= 0) {
-            this.gates.push({ x: W + 40, f: this.gateHigh ? GATE_HIGH : GATE_LOW, done: false, result: null });
+            this.gates.push({ x: W + 40, f: this.gateHigh ? GATE_HIGH : GATE_LOW, done: false, result: null, free: false });
             this.gateHigh = !this.gateHigh;
-            this.gateDist = GATE_SPACING_PX;
+            this.gateDist = this.nextGateSpacing(sp);
         }
         const signalOk = this.calm.mode !== 'no-signal';
+        const gapHalf = GATE_HALF * MAX_RISE;
+        const ryNow = this.runnerY();
         for (const g of this.gates) {
             g.x -= sp * dt;
-            if (!g.done && g.x <= RUNNER_X) {
+            // No reading right now: visible gates become harmless (never punish a bad signal).
+            if (!signalOk) g.free = true;
+
+            const overlapX = Math.abs(g.x - RUNNER_X) < GATE_W / 2 + RUNNER_HALF_W;
+            if (overlapX && !g.free && Math.abs(ryNow - this.gateCenterY(g)) > gapHalf - RUNNER_HALF_H) {
+                this.fall(g, ryNow); // touched a pillar
+                break;
+            }
+            if (!g.done && g.x < RUNNER_X - GATE_W / 2 - RUNNER_HALF_W) { // fully behind the runner
                 g.done = true;
-                if (!signalOk) {
-                    g.result = 'free'; // no reading right now: never penalise
-                } else if (Math.abs(this.height - g.f) <= GATE_HALF) {
+                if (g.free) {
+                    g.result = 'free';
+                } else {
                     g.result = 'pass';
                     this.gatesPassed += 1;
                     this.events.push('gate-pass');
-                    this.burst(RUNNER_X, this.runnerY(), 14, 150);
-                } else {
-                    g.result = 'hit';
-                    this.gatesHit += 1;
-                    this.hitT = 0.8;
-                    this.events.push('gate-hit');
+                    this.burst(RUNNER_X, ryNow, 14, 150);
                 }
             }
+        }
+        if (this.fallen) {
+            this.score = Math.floor(this.distance) + this.orbCount * 10 + this.gatesPassed * GATE_BONUS;
+            return;
         }
         this.gates = this.gates.filter((g) => g.x > -60);
 
@@ -226,7 +275,9 @@ class Game {
         c.save();
         c.beginPath(); c.rect(0, 0, W, H); c.clip();
 
-        const stumble = Math.max(Math.min(1, this.stumbleT / 0.4), Math.min(1, this.hitT / 0.4));
+        // Shake briefly at the moment of the fall, then settle.
+        const fallShake = this.fallen ? Math.max(0, 1 - this.fallT / 0.35) : 0;
+        const stumble = Math.max(Math.min(1, this.stumbleT / 0.4), fallShake);
         if (stumble > 0) c.translate((Math.random() - 0.5) * 5 * stumble, (Math.random() - 0.5) * 5 * stumble);
 
         this.drawBackground(c);
@@ -296,18 +347,19 @@ class Game {
     drawGates(c) {
         const half = GATE_HALF * MAX_RISE;
         for (const g of this.gates) {
-            const cy = GROUND_Y - 34 - g.f * MAX_RISE;
+            const cy = this.gateCenterY(g);
             const top = Math.max(0, cy - half);
             const bottom = Math.min(GROUND_Y, cy + half);
-            const color = g.result === 'pass' ? '90,230,150' : g.result === 'hit' ? '255,110,110' : '94,225,255';
-            c.fillStyle = `rgba(${color},0.22)`;
-            c.strokeStyle = `rgba(${color},0.9)`;
-            c.lineWidth = 2;
-            c.fillRect(g.x - 13, 0, 26, top);
-            c.strokeRect(g.x - 13, -2, 26, top + 2);
-            c.fillRect(g.x - 13, bottom, 26, GROUND_Y - bottom);
-            c.strokeRect(g.x - 13, bottom, 26, GROUND_Y - bottom + 2);
-            if (!g.done) {
+            const ghost = g.free ? 0.35 : 1; // harmless while there is no signal
+            const color = g.result === 'pass' ? '90,230,150' : g.result === 'hit' ? '255,110,110' : '255,170,90';
+            c.fillStyle = `rgba(${color},${0.35 * ghost})`;
+            c.strokeStyle = `rgba(${color},${0.95 * ghost})`;
+            c.lineWidth = 3;
+            c.fillRect(g.x - GATE_W / 2, 0, GATE_W, top);
+            c.strokeRect(g.x - GATE_W / 2, -2, GATE_W, top + 2);
+            c.fillRect(g.x - GATE_W / 2, bottom, GATE_W, GROUND_Y - bottom);
+            c.strokeRect(g.x - GATE_W / 2, bottom, GATE_W, GROUND_Y - bottom + 2);
+            if (!g.done && !g.free) {
                 c.fillStyle = `rgba(${color},0.95)`;
                 c.font = '600 13px system-ui, sans-serif';
                 c.textAlign = 'center';
@@ -337,7 +389,15 @@ class Game {
     }
 
     drawRunner(c, stumble) {
-        const y = this.runnerY();
+        let y = this.runnerY();
+        let fallRot = 0;
+        if (this.fallen) {
+            // Tumble down to the ground and lie there.
+            const k = Math.min(1, this.fallT / 0.5);
+            const ease = 1 - (1 - k) * (1 - k);
+            y = this.fallStartY + (GROUND_Y - 14 - this.fallStartY) * ease;
+            fallRot = (Math.PI / 2) * Math.min(1, this.fallT / 0.4);
+        }
         const glow = this.calm.glow;
         const hue = 190 - glow * 145; // cyan -> gold
         const color = stumble > 0.1 ? '#ff8d8d' : `hsl(${hue}, 90%, ${62 + glow * 8}%)`;
@@ -352,8 +412,8 @@ class Game {
         c.save();
         c.translate(RUNNER_X, y);
         const lean = Math.max(-0.35, Math.min(0.35, -this.vy * 0.12)); // nose up when rising
-        const wobble = stumble > 0 ? Math.sin(this.clock * 22) * 0.35 * stumble : 0;
-        c.rotate(lean + wobble);
+        const wobble = stumble > 0 && !this.fallen ? Math.sin(this.clock * 22) * 0.35 * stumble : 0;
+        c.rotate(this.fallen ? fallRot : lean + wobble);
 
         c.shadowColor = `hsla(${hue}, 100%, 60%, ${0.25 + glow * 0.75})`;
         c.shadowBlur = 8 + glow * 42;
@@ -399,7 +459,21 @@ class Game {
             c.restore();
         }
 
-        if (stumble > 0.1) {
+        if (this.fallen) {
+            const left = Math.max(0, FALL_RESTART_S - this.fallT);
+            c.fillStyle = 'rgba(8,12,28,0.65)';
+            c.fillRect(W / 2 - 230, 150, 460, 110);
+            c.textAlign = 'center';
+            c.fillStyle = '#ff9a9a';
+            c.font = '800 34px system-ui, sans-serif';
+            c.fillText('You fell!', W / 2, 197);
+            c.fillStyle = '#e8edff';
+            c.font = '600 18px system-ui, sans-serif';
+            c.fillText(`Score ${this.score}. Starting again in ${Math.ceil(left)}...`, W / 2, 232);
+            c.font = '13px system-ui, sans-serif';
+            c.fillStyle = '#93a0c9';
+            c.fillText(`Falls this game: ${this.falls}`, W / 2, 252);
+        } else if (stumble > 0.1) {
             c.fillStyle = '#ffb3b3';
             c.font = '700 20px system-ui, sans-serif';
             c.textAlign = 'center';
