@@ -62,3 +62,7 @@ The app opens the camera itself at 640x480 / 30 fps (`src/smartspectra.js`) and 
 If the SDK reports error 14, the camera is stopped and a "improve your lighting" screen with a **Retry** button appears. After 3 failures in a row the game switches to demo mode. Dim rooms are the usual cause because the camera lengthens exposure and drops its frame rate.
 
 To see the console log: `set BREATH_DEVTOOLS=1` then `npm start` (PowerShell: `$env:BREATH_DEVTOOLS=1; npm start`).
+
+### Frame rate: what the app can and cannot do
+
+The SDK itself needs roughly 25 fps or more and reports error 14 below that. This threshold is inside the SDK's native code, so the app cannot lower it. What the app does to help: it requests 640x480 at 30 fps, draws the game at about 30 Hz at normal resolution with cheap glow effects (no canvas `shadowBlur`), keeps UI work light while the camera starts, and shows the measured fps in the HUD. If the camera itself only delivers around 20 fps (dim room, slow webcam), the fix is more light, another camera, or demo mode.

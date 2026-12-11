@@ -77,6 +77,7 @@ const RING_LEN = 326.7;
 const RATE_FRESH_MS = 12000;
 const MAX_LOW_FPS_ATTEMPTS = 3;   // error 14 this many times -> demo mode
 const INIT_FRAME_INTERVAL_MS = 250; // loop rate while the camera is initializing
+const GAME_FRAME_MS = 1000 / 30;   // game loop rate while playing (see frame())
 
 const calm = new CalmTracker();
 const game = new Game(els.canvas);
@@ -406,6 +407,7 @@ function restartAfterFall() {
 }
 
 function enterGame() {
+    lastGameTickMs = 0;
     game.reset();
     game.falls = 0;
     runStats.reset();
@@ -517,6 +519,7 @@ function updateHud(nowMs, st) {
 
 let lastFrameMs = performance.now();
 let lastInitTickMs = 0;
+let lastGameTickMs = 0;
 function frame(nowMs) {
     const dt = Math.min(0.1, Math.max(0, (nowMs - lastFrameMs) / 1000));
     lastFrameMs = nowMs;
@@ -529,9 +532,15 @@ function frame(nowMs) {
             updateCalibration(nowMs);
         }
     } else if (screen === 'game') {
-        const st = calm.update(dt, Date.now() / 1000);
-        runStats.update(dt, st);
-        game.update(dt, st, nowMs);
+        // Run the game at ~30 Hz instead of the display's rate (often 60+). The
+        // camera pipeline shares this thread, so halving our work helps it keep
+        // its frame rate up. Skipped frames are folded into the next dt.
+        if (nowMs - lastGameTickMs < GAME_FRAME_MS - 2) { requestAnimationFrame(frame); return; }
+        const gdt = Math.min(0.1, (nowMs - (lastGameTickMs || nowMs - GAME_FRAME_MS)) / 1000);
+        lastGameTickMs = nowMs;
+        const st = calm.update(gdt, Date.now() / 1000);
+        runStats.update(gdt, st);
+        game.update(gdt, st, nowMs);
         game.draw(nowMs);
         updateHud(nowMs, st);
 
