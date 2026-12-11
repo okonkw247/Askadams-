@@ -42,6 +42,7 @@ const els = {
     calibSeconds: $('calib-seconds'),
     ringFg: $('ring-fg'),
     calibHint: $('calib-hint'),
+    calibCode: $('calib-code'),
     previewPlaceholder: $('preview-placeholder'),
     chips: { lighting: $('chip-lighting'), motion: $('chip-motion'), face: $('chip-face') },
     previews: [$('preview-calib'), $('preview-game')],
@@ -155,6 +156,7 @@ function resetRunState() {
     actualFps = 0;
     camLabel = 'Idle';
     for (const chip of Object.values(els.chips)) chip.classList.remove('warn');
+    els.calibCode.textContent = 'SDK status: waiting...';
     els.calibHint.textContent = 'Waiting for the camera...';
     els.calibHint.className = 'hint hint-info';
     els.gameHint.textContent = 'Signal OK';
@@ -180,11 +182,15 @@ const handlers = {
 
     onValidation(v) {
         lastValidation = v;
+        // Always show the exact SDK code and its own hint so a wrong-looking
+        // message can be traced to what the SDK actually reported.
+        console.log(`[breath-runner] validationStatus ${v.name} (${v.code}) hint="${v.hint}"`);
+        els.calibCode.textContent = `SDK status: ${v.name} (code ${v.code})${v.hint ? ` - "${v.hint}"` : ''}`;
         const text = v.hint && v.hint !== v.text ? `${v.text} (${v.hint})` : v.text;
         const cls = v.severity === 'ok' ? 'hint-ok' : v.severity === 'warn' ? 'hint-warn' : 'hint-info';
         els.calibHint.textContent = text;
         els.calibHint.className = `hint ${cls}`;
-        els.gameHint.textContent = text;
+        els.gameHint.textContent = v.severity === 'ok' ? text : `${v.name}: ${text}`;
         els.gameHint.className = `hint ${cls} game-hint`;
         for (const [name, chip] of Object.entries(els.chips)) {
             chip.classList.toggle('warn', v.severity === 'warn' && v.kind === name);

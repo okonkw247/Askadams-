@@ -102,7 +102,13 @@
                 </div>
                 <div class="calib-right">
                     <div class="preview"><video id="preview-calib" autoplay playsinline muted></video>
-                        <div id="preview-placeholder" class="preview-ph">Starting camera...</div></div>
+                        <div id="preview-placeholder" class="preview-ph">Starting camera...</div>
+                        <!-- Framing guide: breathing needs the head AND upper chest inside the frame -->
+                        <div class="guide" aria-hidden="true">
+                            <div class="guide-head"><span>Head</span></div>
+                            <div class="guide-chest"><span>Upper chest</span></div>
+                        </div></div>
+                    <p id="calib-code" class="small muted code-line">SDK status: waiting...</p>
                     <div class="chips">
                         <span id="chip-lighting" class="chip">Lighting</span>
                         <span id="chip-motion" class="chip">Motion</span>

@@ -80,7 +80,14 @@ h2 { margin: 0 0 12px; }
 .ring-text { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 46px; font-weight: 800; }
 .ring-text small { font-size: 13px; font-weight: 400; color: var(--muted); }
 
-.preview { position: relative; background: #05070f; border-radius: 12px; overflow: hidden; aspect-ratio: 16 / 9; border: 1px solid var(--border); }
+/* 4:3 to match the 640x480 camera request, so the preview shows what the SDK receives. */
+.preview { position: relative; background: #05070f; border-radius: 12px; overflow: hidden; aspect-ratio: 4 / 3; border: 1px solid var(--border); }
+.guide { position: absolute; inset: 0; pointer-events: none; }
+.guide-head, .guide-chest { position: absolute; left: 50%; transform: translateX(-50%); border: 2px dashed rgba(94, 225, 255, 0.7); }
+.guide-head { top: 6%; width: 32%; height: 40%; border-radius: 50%; }
+.guide-chest { top: 56%; width: 66%; height: 40%; border-radius: 16px 16px 0 0; border-bottom: 0; }
+.guide span { position: absolute; top: 4px; left: 0; right: 0; text-align: center; font-size: 11px; color: rgba(94, 225, 255, 0.9); text-shadow: 0 1px 2px #000; }
+.code-line { margin: 4px 0 0; font-family: Consolas, monospace; }
 .preview video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
 .preview-ph { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); }
 .preview-mini { width: 150px; margin-top: 8px; }
