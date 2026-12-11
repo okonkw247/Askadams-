@@ -71,7 +71,7 @@ const VALIDATION_HELP = {
     FaceSizeOutOfRange:  { kind: 'face',     severity: 'warn', text: 'Adjust your distance from the camera.' },
     TooDark:             { kind: 'lighting', severity: 'warn', text: 'Too dark. Add some soft light on your face.' },
     TooBright:           { kind: 'lighting', severity: 'warn', text: 'Too bright. Avoid a window or lamp behind you.' },
-    ChestNotVisible:     { kind: 'face',     severity: 'warn', text: 'Upper chest not visible. Move back a little.' },
+    ChestNotVisible:     { kind: 'face',     severity: 'warn', text: 'Upper chest not visible. Sit back so your head, shoulders and upper chest are all in frame.' },
     CameraTuning:        { kind: 'info',     severity: 'info', text: 'Camera is adjusting. One moment.' },
     FrameRateTooLow:     { kind: 'lighting', severity: 'warn', text: 'Camera frame rate is low. Better light usually helps.' },
     ExcessiveMotion:     { kind: 'motion',   severity: 'warn', text: 'Too much movement. Sit still and breathe naturally.' },
