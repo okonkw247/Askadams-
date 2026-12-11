@@ -48,3 +48,11 @@ src/renderer/demo.js   simulated breathing
 - The renderer SDK needs the API key in the renderer process. Fine for a challenge demo; for a public release, use a backend or OAuth-style flow.
 - Packaging: `npm run dist:win` (electron-builder). Place `.env` next to the exe.
 - Not yet tested on a real webcam or in a live Electron window. Logic, protobuf decoding and the bundle build were checked. See below.
+
+## Troubleshooting: SmartSpectra error 14 (low frame rate)
+
+The app opens the camera itself at 640x480 / 30 fps (`src/smartspectra.js`) and gives the stream to the SDK with `useMediaStream()`. It logs what the camera actually granted and the measured frame rate every 5 seconds, and shows the fps in the HUD.
+
+If the SDK reports error 14, the camera is stopped and a "improve your lighting" screen with a **Retry** button appears. After 3 failures in a row the game switches to demo mode. Dim rooms are the usual cause because the camera lengthens exposure and drops its frame rate.
+
+To see the console log: `set BREATH_DEVTOOLS=1` then `npm start` (PowerShell: `$env:BREATH_DEVTOOLS=1; npm start`).

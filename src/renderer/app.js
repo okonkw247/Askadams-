@@ -4,7 +4,9 @@
 
 'use strict';
 
-const { createCameraSession, SDK_WARMUP_SECONDS, ProcessingStatus } = require('../smartspectra');
+const {
+    createCameraSession, SDK_WARMUP_SECONDS, ProcessingStatus, LOW_FRAME_RATE_CODE,
+} = require('../smartspectra');
 const { createDemoSource } = require('./demo');
 const { CalmTracker } = require('./calm');
 const { Game } = require('./game');
@@ -17,8 +19,13 @@ const els = {
         menu: $('screen-menu'),
         consent: $('screen-consent'),
         calibration: $('screen-calibration'),
+        lowfps: $('screen-lowfps'),
         game: $('screen-game'),
     },
+    lowfpsAttempt: $('lowfps-attempt'),
+    btnLowfpsRetry: $('btn-lowfps-retry'),
+    btnLowfpsDemo: $('btn-lowfps-demo'),
+    btnLowfpsMenu: $('btn-lowfps-menu'),
     banner: $('banner'),
     camStatus: $('cam-status'),
     btnStop: $('btn-stop-camera'),
@@ -55,6 +62,8 @@ const els = {
 
 const RING_LEN = 326.7;
 const RATE_FRESH_MS = 12000;
+const MAX_LOW_FPS_ATTEMPTS = 3;   // error 14 this many times -> demo mode
+const INIT_FRAME_INTERVAL_MS = 250; // loop rate while the camera is initializing
 
 const calm = new CalmTracker();
 const game = new Game(els.canvas);
@@ -69,8 +78,29 @@ let warmupS = SDK_WARMUP_SECONDS;
 let camLabel = 'Idle';
 let latest = { rate: null, confidence: 0, atMs: 0 };
 let lastValidation = null;
+let currentStream = null;     // camera preview stream, if any
+let camOpts = null;           // { apiKey, enableTelemetry } for Retry (consent was already given)
+let lowFpsCount = 0;          // consecutive error-14 failures
+let lowFpsHandling = false;
+let actualFps = 0;            // measured camera frame rate (see startFpsProbe)
 
 // --- helpers ---------------------------------------------------------------
+// Attach the preview stream only to the video element that is on screen, and
+// only once the SDK reports Running. Decoding preview frames while the camera
+// is still initializing competes with the SDK for CPU.
+function syncPreviews() {
+    const ready = Boolean(currentStream) && camLabel === 'Running';
+    const target = screen === 'calibration' ? els.previews[0] : screen === 'game' ? els.previews[1] : null;
+    for (const v of els.previews) {
+        const s = ready && v === target ? currentStream : null;
+        if (v.srcObject !== s) {
+            v.srcObject = s;
+            if (s) v.play().catch(() => {});
+        }
+    }
+    els.previewPlaceholder.hidden = ready && screen === 'calibration';
+}
+
 function show(name) {
     screen = name;
     for (const [key, el] of Object.entries(els.screens)) el.hidden = key !== name;
@@ -79,6 +109,7 @@ function show(name) {
         els.demoControls.hidden = kind !== 'demo';
         els.miniPreview.hidden = kind !== 'camera';
     }
+    syncPreviews();
 }
 
 function setBanner(text, type) {
@@ -94,7 +125,10 @@ function cameraPillState() {
     if (kind === 'camera') {
         if (ending) return { text: 'Camera: stopping', cls: 'pill-busy', short: 'Stopping' };
         switch (camLabel) {
-            case 'Running': return { text: 'Camera: on', cls: 'pill-on', short: 'On' };
+            case 'Running': return {
+                text: 'Camera: on', cls: 'pill-on',
+                short: actualFps ? `On, ${Math.round(actualFps)} fps` : 'On',
+            };
             case 'Starting': return { text: 'Camera: starting', cls: 'pill-busy', short: 'Starting' };
             case 'Stopping': return { text: 'Camera: stopping', cls: 'pill-busy', short: 'Stopping' };
             case 'Error': return { text: 'Camera: error', cls: 'pill-err', short: 'Error' };
@@ -118,6 +152,7 @@ function resetRunState() {
     latest = { rate: null, confidence: 0, atMs: 0 };
     calibStartMs = null;
     lastValidation = null;
+    actualFps = 0;
     camLabel = 'Idle';
     for (const chip of Object.values(els.chips)) chip.classList.remove('warn');
     els.calibHint.textContent = 'Waiting for the camera...';
@@ -163,30 +198,70 @@ const handlers = {
                 calibStartMs = performance.now();
             }
             if (status === ProcessingStatus.kError && !ending) {
-                if (els.banner.hidden) setBanner('The camera session hit an error and was stopped. You can try again.');
-                endSession().then(goMenu);
+                // An 'error' event (e.g. code 14) may arrive just before or after
+                // this status. Give it a moment so the friendly handler wins.
+                setTimeout(() => {
+                    if (kind !== 'camera' || ending || lowFpsHandling) return;
+                    if (els.banner.hidden) setBanner('The camera session hit an error and was stopped. You can try again.');
+                    endSession().then(goMenu);
+                }, 400);
             }
         }
         updateCamPill();
+        syncPreviews();
     },
 
     onStream(stream) {
-        for (const v of els.previews) {
-            v.srcObject = stream || null;
-            if (stream) v.play().catch(() => {});
-        }
-        els.previewPlaceholder.hidden = Boolean(stream);
+        currentStream = stream || null;
+        syncPreviews();
     },
 
-    onError({ code, message, retryable }) {
+    onFps(fps) {
+        actualFps = fps;
+        updateCamPill();
+    },
+
+    onError({ code, message, retryable, lowFrameRate }) {
         console.error('[breath-runner] SDK error', code, message, retryable);
+        if (lowFrameRate) {
+            // Error 14: show friendly guidance + Retry, never the raw message.
+            handleLowFrameRate();
+            return;
+        }
         setBanner(`SmartSpectra error ${code}: ${message}${retryable ? ' (retryable)' : ''}`);
         if (!retryable && kind === 'camera' && !ending) endSession().then(goMenu);
     },
 };
 
+// Error 14 (sustained low frame rate). Stops the camera, then either offers a
+// Retry or, after MAX_LOW_FPS_ATTEMPTS failures in a row, switches to demo mode.
+async function handleLowFrameRate() {
+    if (lowFpsHandling || kind !== 'camera') return;
+    lowFpsHandling = true;
+    lowFpsCount += 1;
+    console.warn(`[breath-runner] low frame rate (error 14), occurrence ${lowFpsCount} of ${MAX_LOW_FPS_ATTEMPTS}`);
+    try {
+        await endSession(); // sdk.stop() + sdk.destroy() + release the camera
+    } finally {
+        lowFpsHandling = false;
+    }
+    if (lowFpsCount >= MAX_LOW_FPS_ATTEMPTS) {
+        lowFpsCount = 0;
+        startDemo();
+        setBanner('Your camera could not reach a steady frame rate after 3 tries, so we switched to demo mode. '
+            + 'Try again later with brighter light.', 'info');
+        return;
+    }
+    clearBanner();
+    els.lowfpsAttempt.textContent = `Attempt ${lowFpsCount} of ${MAX_LOW_FPS_ATTEMPTS}. `
+        + `After ${MAX_LOW_FPS_ATTEMPTS} tries the game switches to demo mode.`;
+    show('lowfps');
+    updateCamPill();
+}
+
 // --- session lifecycle -------------------------------------------------------
 function goMenu() {
+    lowFpsCount = 0;
     show('menu');
     updateCamPill();
 }
@@ -212,6 +287,7 @@ function endSession() {
 
 function startDemo() {
     clearBanner();
+    lowFpsCount = 0;
     kind = 'demo';
     resetRunState();
     demo = createDemoSource({ handlers });
@@ -235,7 +311,15 @@ function openConsent() {
 async function acceptConsent() {
     els.btnAccept.disabled = true;
     clearBanner();
+    lowFpsCount = 0;
+    camOpts = { enableTelemetry: els.chkTelemetry.checked }; // consent choices, reused by Retry
+    await beginCamera();
+}
 
+// Starts a camera session using the consent choices already given.
+// The key is fetched from the main process each time and not kept here.
+async function beginCamera() {
+    clearBanner();
     const apiKey = bridge ? await bridge.getApiKey() : null;
     if (!apiKey) {
         setBanner('No API key found. Copy .env.example to .env, set SMARTSPECTRA_API_KEY, and restart.');
@@ -251,7 +335,7 @@ async function acceptConsent() {
 
     const mine = createCameraSession({
         apiKey,
-        enableTelemetry: els.chkTelemetry.checked,
+        enableTelemetry: camOpts.enableTelemetry,
         handlers,
     });
     session = mine;
@@ -263,10 +347,19 @@ async function acceptConsent() {
         if (session === mine && calibStartMs == null) calibStartMs = performance.now();
     } catch (err) {
         if (session !== mine) return; // user cancelled meanwhile
+        if (err && err.code === LOW_FRAME_RATE_CODE) {
+            await handleLowFrameRate();
+            return;
+        }
         setBanner(`Could not start the camera: ${err.message || err} (code ${err.code ?? 'n/a'})`);
         await endSession();
         goMenu();
     }
+}
+
+function retryCamera() {
+    if (!camOpts || kind) return; // need prior consent and no live session
+    beginCamera();
 }
 
 function enterGame() {
@@ -315,11 +408,18 @@ function updateHud(nowMs, st) {
 }
 
 let lastFrameMs = performance.now();
+let lastInitTickMs = 0;
 function frame(nowMs) {
     const dt = Math.min(0.1, Math.max(0, (nowMs - lastFrameMs) / 1000));
     lastFrameMs = nowMs;
     if (screen === 'calibration') {
-        updateCalibration(nowMs);
+        // While the camera is still initializing (not Running yet) keep the UI
+        // loop light: ~4 updates/s so the main thread stays free for the SDK.
+        const initializing = kind === 'camera' && camLabel !== 'Running';
+        if (!initializing || nowMs - lastInitTickMs >= INIT_FRAME_INTERVAL_MS) {
+            lastInitTickMs = nowMs;
+            updateCalibration(nowMs);
+        }
     } else if (screen === 'game') {
         const st = calm.update(dt, Date.now() / 1000);
         game.update(dt, st, nowMs);
@@ -342,6 +442,9 @@ els.btnStop.addEventListener('click', async () => {
     goMenu();
 });
 els.btnCalibCancel.addEventListener('click', async () => { await endSession(); goMenu(); });
+els.btnLowfpsRetry.addEventListener('click', retryCamera);
+els.btnLowfpsDemo.addEventListener('click', startDemo);
+els.btnLowfpsMenu.addEventListener('click', goMenu);
 els.btnEndRun.addEventListener('click', async () => { await endSession(); goMenu(); });
 
 function setDemoMode(mode) {

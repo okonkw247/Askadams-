@@ -121,6 +121,26 @@
             </div>
         </section>
 
+        <!-- LOW FRAME RATE (SmartSpectra error 14) ---------------------------- -->
+        <section id="screen-lowfps" class="screen" hidden>
+            <div class="card center">
+                <h2>Let's improve your lighting</h2>
+                <p class="lead">The camera is running too slowly to read your breathing. This is most often
+                   caused by a dim room, because the camera slows down to collect more light.</p>
+                <ul class="tips small muted left">
+                    <li>Turn on a light in front of you, or face a window. Avoid light only behind you.</li>
+                    <li>Close other apps that are using the camera or a lot of CPU.</li>
+                    <li>Then press Retry. The camera has been turned off.</li>
+                </ul>
+                <p id="lowfps-attempt" class="small muted"></p>
+                <div class="row">
+                    <button id="btn-lowfps-menu" class="btn" type="button">Back to menu</button>
+                    <button id="btn-lowfps-demo" class="btn" type="button">Try demo mode</button>
+                    <button id="btn-lowfps-retry" class="btn btn-primary" type="button">Retry</button>
+                </div>
+            </div>
+        </section>
+
         <!-- GAME ----------------------------------------------------------- -->
         <section id="screen-game" class="screen" hidden>
             <div class="game-wrap">
