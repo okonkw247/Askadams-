@@ -8,7 +8,10 @@
 
 'use strict';
 
+const { createArt } = require('./art');
+
 const W = 960;           // logical size; the canvas is scaled to fit
+const HORIZON = 400;     // where the floor meets the mountains
 const H = 540;
 const GROUND_Y = 440;
 const RUNNER_X = 250;
@@ -70,6 +73,7 @@ class Game {
         this.norm = new WaveformNormalizer();
         this.flip = false;
         this.falls = 0;           // survives reset(); the app zeroes it when a new game starts
+        this.art = null;          // pre-rendered textures, built by prepareArt()
         this.resize = this.resize.bind(this);
         window.addEventListener('resize', this.resize);
         this.resize();
@@ -95,6 +99,11 @@ class Game {
         this.fallStartY = 0;
         this.events = [];        // drained by the app: 'gate-pass' | 'fall' | 'orb'
         this.particles = [];
+        // Ambient dust: z = depth (bigger = nearer, brighter, faster).
+        this.motes = Array.from({ length: 28 }, () => ({
+            x: Math.random() * W, y: 40 + Math.random() * (GROUND_Y - 70),
+            z: Math.random(), ph: Math.random() * 6.28,
+        }));
         this.nextOrbIn = 1;
         this.runPhase = 0;
         this.scroll = 0;
@@ -145,6 +154,11 @@ class Game {
         this.falls += 1;
         this.events.push('fall');
         this.burst(RUNNER_X, ry, 22, 0);
+    }
+
+    /** Builds the textures once (about 50-150 ms). The app calls this while on the menu. */
+    prepareArt() {
+        if (!this.art) this.art = createArt({ W, H, horizon: HORIZON });
     }
 
     /** Returns and clears pending game events (for sound). */
@@ -252,6 +266,11 @@ class Game {
         for (const p of this.particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt; }
         this.particles = this.particles.filter((p) => p.life > 0);
 
+        for (const m of this.motes) {
+            m.x -= sp * dt * (0.15 + m.z * 0.6);
+            if (m.x < -4) { m.x = W + 4; m.y = 40 + Math.random() * (GROUND_Y - 70); }
+        }
+
         this.score = Math.floor(this.distance) + this.orbCount * 10 + this.gatesPassed * GATE_BONUS;
     }
 
@@ -282,11 +301,15 @@ class Game {
         const stumble = Math.max(Math.min(1, this.stumbleT / 0.4), fallShake);
         if (stumble > 0) c.translate((Math.random() - 0.5) * 5 * stumble, (Math.random() - 0.5) * 5 * stumble);
 
+        this.prepareArt(); // normally done on the menu; builds now if it was not
         this.drawBackground(c);
         this.drawGates(c);
         this.drawOrbs(c);
         this.drawParticles(c);
+        this.drawMotes(c);
         this.drawRunner(c, stumble);
+        this.drawForeground(c);
+        c.drawImage(this.art.vignette, 0, 0);
         this.drawWaveform(c, nowMs);
 
         if (stumble > 0) {
@@ -300,86 +323,143 @@ class Game {
     }
 
     drawBackground(c) {
+        const art = this.art;
         const glow = this.calm.glow;
-        const sky = c.createLinearGradient(0, 0, 0, GROUND_Y);
-        sky.addColorStop(0, `hsl(${230 - glow * 20}, 55%, ${9 + glow * 5}%)`);
-        sky.addColorStop(1, `hsl(${215 - glow * 150}, 60%, ${18 + glow * 14}%)`);
-        c.fillStyle = sky;
-        c.fillRect(0, 0, W, GROUND_Y);
 
-        // Stars
-        c.fillStyle = 'rgba(255,255,255,0.6)';
-        for (let i = 0; i < 40; i++) {
-            const x = ((i * 197 - this.scroll * 0.03) % W + W) % W;
-            const y = (i * 71) % 220;
-            c.fillRect(x, y, 2, 2);
+        // Sky: night, cross-faded to dawn as the calm meter fills.
+        c.drawImage(art.skyCool, 0, 0);
+        if (glow > 0.02) {
+            c.globalAlpha = Math.min(1, glow * glow); // squared: the dawn sun only appears as the meter fills
+            c.drawImage(art.skyWarm, 0, 0);
+            c.globalAlpha = 1;
         }
-        // Two parallax ridges
-        this.ridge(c, 0.12, 330, 70, 'rgba(30,45,90,0.9)', 0.012);
-        this.ridge(c, 0.3, 390, 55, 'rgba(20,32,66,1)', 0.02);
 
-        // Ground
-        c.fillStyle = '#0d1630';
-        c.fillRect(0, GROUND_Y, W, H - GROUND_Y);
-        c.strokeStyle = `hsl(${190 - glow * 140}, 80%, ${40 + glow * 20}%)`;
-        c.lineWidth = 3;
-        c.beginPath(); c.moveTo(0, GROUND_Y); c.lineTo(W, GROUND_Y); c.stroke();
-        c.strokeStyle = 'rgba(120,160,255,0.18)';
-        c.lineWidth = 1;
-        for (let i = 0; i < 16; i++) {
-            const x = ((i * 90 - this.scroll) % (W + 90) + (W + 90)) % (W + 90) - 45;
-            c.beginPath(); c.moveTo(x, GROUND_Y); c.lineTo(x - 60, H); c.stroke();
+        // Mountains: three layers, slower the farther away.
+        for (const m of art.mountains) {
+            const off = (this.scroll * m.speed) % m.period;
+            c.drawImage(m.canvas, Math.round(-off), 0);
+            c.drawImage(m.canvas, Math.round(m.period - off), 0);
+        }
+        if (glow > 0.05) { // warm light on the peaks
+            c.globalAlpha = 0.2 * glow;
+            c.drawImage(art.warmTint, 0, 0);
+            c.globalAlpha = 1;
+        }
+        c.drawImage(art.mist.canvas, 0, art.mist.y);
+
+        // Floor: bands scroll faster toward the viewer, which reads as depth.
+        for (const b of art.floor) {
+            const off = (this.scroll * b.speed) % b.period;
+            for (let x = -off; x < W; x += b.period) c.drawImage(b.canvas, Math.round(x), b.y);
+        }
+        if (glow > 0.05) { // warm wash on the floor too
+            c.fillStyle = `rgba(255,170,100,${0.07 * glow})`;
+            c.fillRect(0, HORIZON, W, H - HORIZON);
+        }
+
+        // Neon track rail with a cheap bloom (stacked translucent bands).
+        const hue = 190 - glow * 140;
+        c.fillStyle = `hsla(${hue}, 95%, 60%, 0.10)`; c.fillRect(0, GROUND_Y - 7, W, 14);
+        c.fillStyle = `hsla(${hue}, 95%, 65%, 0.22)`; c.fillRect(0, GROUND_Y - 3, W, 6);
+        c.fillStyle = `hsla(${hue}, 100%, 78%, 0.95)`; c.fillRect(0, GROUND_Y - 1, W, 2);
+    }
+
+    drawMotes(c) {
+        for (const m of this.motes) {
+            const tw = 0.55 + 0.45 * Math.sin(this.clock * 2 + m.ph);
+            c.fillStyle = `rgba(190,225,255,${(0.18 + 0.4 * m.z) * tw})`;
+            const s = 1 + m.z * 2.2;
+            c.fillRect(Math.round(m.x), Math.round(m.y), s, s);
         }
     }
 
-    ridge(c, parallax, baseY, amp, color, freq) {
-        c.fillStyle = color;
-        c.beginPath();
-        c.moveTo(0, GROUND_Y);
-        for (let x = 0; x <= W; x += 12) {
-            const wx = x + this.scroll * parallax;
-            const y = baseY - amp * (0.5 + 0.5 * Math.sin(wx * freq) * Math.cos(wx * freq * 0.37 + 1.3));
-            c.lineTo(x, y);
-        }
-        c.lineTo(W, GROUND_Y);
-        c.closePath();
-        c.fill();
+    drawForeground(c) {
+        const f = this.art.foreground;
+        const off = (this.scroll * 1.7) % f.period;
+        c.drawImage(f.canvas, Math.round(-off), H - f.height);
+        c.drawImage(f.canvas, Math.round(f.period - off), H - f.height);
     }
 
+    // Pillars: stacked stone blocks with a lit left edge, a dark depth face on the
+    // right, bevelled caps, a contact shadow, and a neon state colour on the gap edge.
     drawGates(c) {
+        const P = this.art.pillar;
         const half = GATE_HALF * MAX_RISE;
+        const depth = 7; // px of visible side face
         for (const g of this.gates) {
             const cy = this.gateCenterY(g);
-            const top = Math.max(0, cy - half);
-            const bottom = Math.min(GROUND_Y, cy + half);
-            const ghost = g.free ? 0.35 : 1; // harmless while there is no signal
-            const color = g.result === 'pass' ? '90,230,150' : g.result === 'hit' ? '255,110,110' : '255,170,90';
-            c.fillStyle = `rgba(${color},${0.35 * ghost})`;
-            c.strokeStyle = `rgba(${color},${0.95 * ghost})`;
-            c.lineWidth = 3;
-            c.fillRect(g.x - GATE_W / 2, 0, GATE_W, top);
-            c.strokeRect(g.x - GATE_W / 2, -2, GATE_W, top + 2);
-            c.fillRect(g.x - GATE_W / 2, bottom, GATE_W, GROUND_Y - bottom);
-            c.strokeRect(g.x - GATE_W / 2, bottom, GATE_W, GROUND_Y - bottom + 2);
+            const top = Math.max(0, cy - half);       // lower end of the upper pillar
+            const bottom = Math.min(GROUND_Y, cy + half); // upper end of the lower pillar
+            const rgb = g.result === 'pass' ? '90,230,150' : g.result === 'hit' ? '255,110,110' : '255,170,90';
+            const bx = g.x - GATE_W / 2;
+            c.globalAlpha = g.free ? 0.35 : 1; // ghosted while there is no signal
+
+            // contact shadow where the lower pillar meets the floor
+            c.drawImage(this.art.groundShadow, g.x - 40, GROUND_Y - 6, 80, 20);
+
+            const bodyTop = top - P.capH;
+            const bodyBottom = bottom + P.capH;
+            // bodies (tiled stone)
+            this.tileBody(c, P, bx, 0, bodyTop);
+            this.tileBody(c, P, bx, bodyBottom, GROUND_Y);
+            // right-hand depth faces
+            c.fillStyle = 'rgba(4,6,26,0.75)';
+            if (bodyTop > 0) {
+                c.beginPath();
+                c.moveTo(bx + GATE_W, 0); c.lineTo(bx + GATE_W + depth, -depth);
+                c.lineTo(bx + GATE_W + depth, bodyTop - depth); c.lineTo(bx + GATE_W, bodyTop);
+                c.closePath(); c.fill();
+            }
+            if (GROUND_Y > bodyBottom) {
+                c.beginPath();
+                c.moveTo(bx + GATE_W, bodyBottom); c.lineTo(bx + GATE_W + depth, bodyBottom - depth);
+                c.lineTo(bx + GATE_W + depth, GROUND_Y - depth); c.lineTo(bx + GATE_W, GROUND_Y);
+                c.closePath(); c.fill();
+            }
+            // caps
+            c.drawImage(P.cap, g.x - P.capW / 2, bodyTop);       // upper pillar cap (faces down)
+            c.drawImage(P.cap, g.x - P.capW / 2, bottom);        // lower pillar cap
+            // top face of the lower cap, catching light
+            c.fillStyle = 'rgba(200,215,255,0.55)';
+            c.beginPath();
+            c.moveTo(g.x - P.capW / 2, bottom); c.lineTo(g.x + P.capW / 2, bottom);
+            c.lineTo(g.x + P.capW / 2 + depth, bottom - depth); c.lineTo(g.x - P.capW / 2 + depth, bottom - depth);
+            c.closePath(); c.fill();
+
+            // state colour: tint plus a neon edge on the gap side with a soft bloom
+            c.fillStyle = `rgba(${rgb},0.15)`;
+            c.fillRect(bx, 0, GATE_W, bodyTop);
+            c.fillRect(bx, bodyBottom, GATE_W, GROUND_Y - bodyBottom);
+            for (const [ey, dir] of [[top, 1], [bottom, -1]]) {
+                c.fillStyle = `rgba(${rgb},0.16)`; c.fillRect(g.x - P.capW / 2, ey - (dir > 0 ? 0 : 10), P.capW, 10);
+                c.fillStyle = `rgba(${rgb},0.95)`; c.fillRect(g.x - P.capW / 2, ey - (dir > 0 ? 0 : 3), P.capW, 3);
+            }
+            c.globalAlpha = 1;
+
             if (!g.done && !g.free) {
-                c.fillStyle = `rgba(${color},0.95)`;
-                c.font = '600 13px system-ui, sans-serif';
+                const text = g.f > 0.5 ? 'breathe in' : 'breathe out';
+                c.font = '700 13px system-ui, sans-serif';
                 c.textAlign = 'center';
-                c.fillText(g.f > 0.5 ? 'breathe in' : 'breathe out', g.x, cy + 4);
+                c.fillStyle = 'rgba(0,0,12,0.75)'; c.fillText(text, g.x + 1, cy + 5);
+                c.fillStyle = `rgba(${rgb},1)`; c.fillText(text, g.x, cy + 4);
             }
         }
     }
 
+    tileBody(c, P, x, y0, y1) {
+        if (y1 <= y0) return;
+        c.save();
+        c.beginPath(); c.rect(x, y0, GATE_W, y1 - y0); c.clip();
+        for (let y = y0; y < y1; y += P.tileH) c.drawImage(P.body, x, y);
+        c.restore();
+    }
+
     drawOrbs(c) {
+        const sprite = this.art.orb;
         for (const o of this.orbs) {
             const y = this.orbY(o);
-            // Cheap glow: two translucent discs instead of shadowBlur.
-            c.fillStyle = 'rgba(255,215,90,0.12)';
-            c.beginPath(); c.arc(o.x, y, 22, 0, Math.PI * 2); c.fill();
-            c.fillStyle = 'rgba(255,215,90,0.25)';
-            c.beginPath(); c.arc(o.x, y, 16, 0, Math.PI * 2); c.fill();
-            c.fillStyle = '#ffd95a';
-            c.beginPath(); c.arc(o.x, y, 11, 0, Math.PI * 2); c.fill();
+            const s = 46 + Math.sin(this.clock * 4 + o.born) * 3;
+            c.drawImage(sprite, o.x - s / 2, y - s / 2, s, s);
         }
     }
 
@@ -389,6 +469,19 @@ class Game {
             c.fillStyle = `hsla(${p.hue}, 95%, 65%, ${a * 0.8})`;
             c.beginPath(); c.arc(p.x, p.y, 2 + 3 * a, 0, Math.PI * 2); c.fill();
         }
+    }
+
+    // Three-pass stroke (outline, body, highlight) gives limbs a rounded, lit look.
+    limb(c, pts, w, col) {
+        const path = (offX, offY) => {
+            c.beginPath();
+            c.moveTo(pts[0][0] + offX, pts[0][1] + offY);
+            for (let i = 1; i < pts.length; i++) c.lineTo(pts[i][0] + offX, pts[i][1] + offY);
+        };
+        c.lineCap = 'round'; c.lineJoin = 'round';
+        c.strokeStyle = col.dark; c.lineWidth = w + 3; path(0, 0); c.stroke();
+        c.strokeStyle = col.mid; c.lineWidth = w; path(0, 0); c.stroke();
+        c.strokeStyle = col.light; c.lineWidth = Math.max(1.5, w * 0.28); path(-w * 0.18, -w * 0.18); c.stroke();
     }
 
     drawRunner(c, stumble) {
@@ -402,24 +495,39 @@ class Game {
             fallRot = (Math.PI / 2) * Math.min(1, this.fallT / 0.4);
         }
         const glow = this.calm.glow;
-        const hue = 190 - glow * 145; // cyan -> gold
-        const color = stumble > 0.1 ? '#ff8d8d' : `hsl(${hue}, 90%, ${62 + glow * 8}%)`;
+        const hue = stumble > 0.1 ? 355 : 190 - glow * 145; // cyan -> gold, red when hurt
+        const col = {
+            dark: `hsl(${hue}, 70%, 24%)`,
+            mid: `hsl(${hue}, 88%, ${50 + glow * 8}%)`,
+            light: `hsl(${hue}, 100%, 82%)`,
+        };
+        const farCol = { dark: `hsl(${hue}, 60%, 16%)`, mid: `hsl(${hue}, 65%, 33%)`, light: `hsl(${hue}, 70%, 48%)` };
         const airborne = this.height > 0.08;
 
-        // Ground shadow shrinks as the runner rises.
-        c.fillStyle = `rgba(0,0,0,${0.35 * (1 - this.height * 0.8)})`;
-        c.beginPath();
-        c.ellipse(RUNNER_X, GROUND_Y + 6, 26 * (1 - this.height * 0.5), 6, 0, 0, Math.PI * 2);
-        c.fill();
+        // Soft contact shadow on the floor: smaller and fainter as the runner rises.
+        const sk = 1 - this.height * 0.65;
+        c.globalAlpha = 0.9 * sk;
+        c.drawImage(this.art.groundShadow, RUNNER_X - 45 * sk, GROUND_Y + 1 - 12 * sk, 90 * sk, 24 * sk);
+        c.globalAlpha = 1;
 
-        // Glow halo: one radial gradient per frame (shadowBlur on every stroke was
-        // the most expensive drawing in the game). Stronger and wider as the meter fills.
-        const haloR = 26 + glow * 46;
+        // Glow halo: one radial gradient per frame, wider as the meter fills.
+        const haloR = 28 + glow * 48;
         const halo = c.createRadialGradient(RUNNER_X, y, 4, RUNNER_X, y, haloR);
         halo.addColorStop(0, `hsla(${hue}, 100%, 62%, ${0.2 + glow * 0.5})`);
         halo.addColorStop(1, `hsla(${hue}, 100%, 62%, 0)`);
         c.fillStyle = halo;
         c.beginPath(); c.arc(RUNNER_X, y, haloR, 0, Math.PI * 2); c.fill();
+
+        // Speed streaks behind the runner when moving fast
+        if (!this.fallen && this.calm.speedMul > 1.05) {
+            const a = Math.min(0.3, (this.calm.speedMul - 1.05) * 1.2);
+            c.strokeStyle = `rgba(210,235,255,${a})`;
+            c.lineWidth = 1.5;
+            for (const [oy, len, ph] of [[-30, 70, 0], [-12, 100, 1.7], [10, 84, 3.1], [30, 60, 4.4]]) {
+                const sx = RUNNER_X - 34 - ((this.clock * 260 + ph * 40) % 40);
+                c.beginPath(); c.moveTo(sx, y + oy); c.lineTo(sx - len, y + oy); c.stroke();
+            }
+        }
 
         c.save();
         c.translate(RUNNER_X, y);
@@ -427,52 +535,72 @@ class Game {
         const wobble = stumble > 0 && !this.fallen ? Math.sin(this.clock * 22) * 0.35 * stumble : 0;
         c.rotate(this.fallen ? fallRot : lean + wobble);
 
-        c.strokeStyle = color;
-        c.fillStyle = color;
-        c.lineWidth = 7;
-        c.lineCap = 'round';
+        // Scarf: a ribbon streaming back from the neck, longer when faster.
+        const segs = 6;
+        const stretch = 6 + this.calm.speedMul * 3.5;
+        const tp = [];
+        for (let i = 0; i <= segs; i++) {
+            tp.push([4 - i * stretch, -15 + Math.sin(this.clock * 9 - i * 0.85) * (1 + i * 1.3) + i * 1.1]);
+        }
+        c.fillStyle = `hsla(${hue}, 90%, 62%, 0.9)`;
+        c.beginPath();
+        c.moveTo(tp[0][0], tp[0][1] - 3);
+        for (let i = 1; i <= segs; i++) c.lineTo(tp[i][0], tp[i][1] - 3 * (1 - i / segs) - 0.5);
+        for (let i = segs; i >= 0; i--) c.lineTo(tp[i][0], tp[i][1] + 3 * (1 - i / segs) + 0.5);
+        c.closePath(); c.fill();
 
-        // Torso and head
-        c.beginPath(); c.moveTo(-4, 14); c.lineTo(6, -14); c.stroke();
-        c.beginPath(); c.arc(10, -26, 10, 0, Math.PI * 2); c.fill();
-
-        // Legs and arms: running cycle, tucked when airborne
+        // Limbs: far side first (darker), then torso, then near side.
         const tuck = airborne ? 0.55 : 1;
-        for (let i = 0; i < 2; i++) {
-            const ph = this.runPhase + i * Math.PI;
-            const sw = Math.sin(ph) * 0.9 * tuck;
-            c.beginPath();
-            c.moveTo(-4, 14);
+        const pose = (i) => {
+            const sw = Math.sin(this.runPhase + i * Math.PI) * 0.9 * tuck;
             const kx = -4 + Math.sin(sw) * 16;
             const ky = 14 + Math.cos(sw) * 16 - (airborne ? 4 : 0);
-            c.lineTo(kx, ky);
-            c.lineTo(kx + Math.sin(sw - 0.7 * tuck) * 15, ky + Math.cos(sw - 0.7 * tuck) * 15);
-            c.stroke();
+            const leg = [[-4, 14], [kx, ky], [kx + Math.sin(sw - 0.7 * tuck) * 15, ky + Math.cos(sw - 0.7 * tuck) * 15]];
+            const arm = [[5, -10], [5 + Math.sin(-sw) * 9, -10 + Math.cos(-sw) * 8], [5 + Math.sin(-sw) * 17, -10 + Math.cos(-sw) * 13]];
+            return { leg, arm };
+        };
+        const far = pose(1);
+        const near = pose(0);
+        this.limb(c, far.leg, 6, farCol);
+        this.limb(c, far.arm, 5, farCol);
+        this.limb(c, [[-4, 14], [6, -14]], 10, col); // torso
+        // chest light
+        c.fillStyle = `hsla(${hue}, 100%, 85%, ${0.55 + 0.35 * Math.sin(this.clock * 5)})`;
+        c.beginPath(); c.arc(2, -1, 2.8, 0, Math.PI * 2); c.fill();
+        this.limb(c, near.leg, 6.5, col);
 
-            c.lineWidth = 5;
-            c.beginPath();
-            c.moveTo(5, -10);
-            c.lineTo(5 + Math.sin(-sw) * 16, -10 + Math.cos(-sw) * 12);
-            c.stroke();
-            c.lineWidth = 7;
-        }
+        // Head: shaded sphere with a visor
+        const head = c.createRadialGradient(6, -30, 1, 10, -26, 12);
+        head.addColorStop(0, col.light);
+        head.addColorStop(0.55, col.mid);
+        head.addColorStop(1, col.dark);
+        c.fillStyle = head;
+        c.beginPath(); c.arc(10, -26, 10.5, 0, Math.PI * 2); c.fill();
+        c.fillStyle = 'rgba(4,8,28,0.9)';
+        c.beginPath(); c.ellipse(15, -26.5, 5.5, 3.6, 0.1, 0, Math.PI * 2); c.fill();
+        c.strokeStyle = 'rgba(160,240,255,0.9)'; c.lineWidth = 1.2;
+        c.beginPath(); c.moveTo(11.5, -27.6); c.lineTo(18, -27.4); c.stroke();
+
+        this.limb(c, near.arm, 5.5, col);
         c.restore();
 
         // Halo ring when glowing
         if (glow > 0.2) {
             c.save();
-            c.strokeStyle = `hsla(${hue}, 100%, 70%, ${glow * 0.5})`;
+            c.strokeStyle = `hsla(${hue}, 100%, 70%, ${glow * 0.45})`;
             c.lineWidth = 2;
             c.beginPath();
-            c.arc(RUNNER_X, y - 4, 44 + Math.sin(this.clock * 4) * 3, 0, Math.PI * 2);
+            c.arc(RUNNER_X, y - 4, 46 + Math.sin(this.clock * 4) * 3, 0, Math.PI * 2);
             c.stroke();
             c.restore();
         }
 
         if (this.fallen) {
             const left = Math.max(0, FALL_RESTART_S - this.fallT);
-            c.fillStyle = 'rgba(8,12,28,0.65)';
+            c.fillStyle = 'rgba(8,12,28,0.7)';
             c.fillRect(W / 2 - 230, 150, 460, 110);
+            c.strokeStyle = 'rgba(255,120,120,0.6)'; c.lineWidth = 1;
+            c.strokeRect(W / 2 - 230 + 0.5, 150.5, 459, 109);
             c.textAlign = 'center';
             c.fillStyle = '#ff9a9a';
             c.font = '800 34px system-ui, sans-serif';
@@ -484,9 +612,11 @@ class Game {
             c.fillStyle = '#93a0c9';
             c.fillText(`Falls this game: ${this.falls}`, W / 2, 252);
         } else if (stumble > 0.1) {
-            c.fillStyle = '#ffb3b3';
+            c.fillStyle = 'rgba(0,0,12,0.7)';
             c.font = '700 20px system-ui, sans-serif';
             c.textAlign = 'center';
+            c.fillText('Stumble! Ease into a steady rhythm', RUNNER_X + 91, y - 53);
+            c.fillStyle = '#ffb3b3';
             c.fillText('Stumble! Ease into a steady rhythm', RUNNER_X + 90, y - 54);
         }
     }
