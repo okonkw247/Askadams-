@@ -147,6 +147,32 @@
             </div>
         </section>
 
+        <!-- RUN SUMMARY ---------------------------------------------------- -->
+        <section id="screen-summary" class="screen" hidden>
+            <div class="card center">
+                <h2>Run summary</h2>
+                <p id="sum-badge" class="lead"></p>
+                <div class="stats-grid">
+                    <div class="stat"><span class="stat-label">Score</span><span id="sum-score" class="stat-value">0</span></div>
+                    <div class="stat"><span class="stat-label">Distance</span><span id="sum-dist" class="stat-value">0 m</span></div>
+                    <div class="stat"><span class="stat-label">Gates cleared</span><span id="sum-gates" class="stat-value">0 / 0</span></div>
+                    <div class="stat"><span class="stat-label">Orbs</span><span id="sum-orbs" class="stat-value">0</span></div>
+                    <div class="stat"><span class="stat-label">Time calm</span><span id="sum-calm" class="stat-value">0:00</span></div>
+                    <div class="stat"><span class="stat-label">Best calm streak</span><span id="sum-streak" class="stat-value">0:00</span></div>
+                    <div class="stat"><span class="stat-label">Avg rate while calm</span><span id="sum-rate" class="stat-value">--</span></div>
+                    <div class="stat"><span class="stat-label">Run length</span><span id="sum-time" class="stat-value">0:00</span></div>
+                </div>
+                <canvas id="sum-chart" width="560" height="110" aria-label="Calm meter over the run"></canvas>
+                <p class="small muted">Calm meter over your run</p>
+                <div id="sum-scores" class="small"></div>
+                <p class="small muted">Game stats only. Saved on this computer, never sent anywhere. Not a health measurement.</p>
+                <div class="row">
+                    <button id="btn-sum-menu" class="btn" type="button">Menu</button>
+                    <button id="btn-sum-again" class="btn btn-primary" type="button">Play again</button>
+                </div>
+            </div>
+        </section>
+
         <!-- GAME ----------------------------------------------------------- -->
         <section id="screen-game" class="screen" hidden>
             <div class="game-wrap">
@@ -173,6 +199,13 @@
                 </div>
 
                 <div id="game-hint" class="hint hint-info game-hint">Signal OK</div>
+
+                <!-- Pace guide: a game aid. Grows for 4.5 s (in), shrinks for 4.5 s (out). -->
+                <div id="pacer" class="pacer" aria-hidden="true">
+                    <div class="pacer-ring"></div>
+                    <span class="pacer-label pacer-in">breathe in</span>
+                    <span class="pacer-label pacer-out">breathe out</span>
+                </div>
             </div>
 
             <div class="game-controls">
@@ -183,6 +216,8 @@
                     <button class="btn btn-small" data-demo="erratic" type="button">3 Erratic</button>
                 </div>
                 <div class="row">
+                    <label class="check small"><input id="chk-sound" type="checkbox" checked><span>Sound</span></label>
+                    <label class="check small"><input id="chk-pacer" type="checkbox" checked><span>Pace guide</span></label>
                     <label class="check small"><input id="chk-flip" type="checkbox"><span>Flip waveform (if the runner rises on exhale)</span></label>
                     <button id="btn-end-run" class="btn btn-small" type="button">End run</button>
                 </div>

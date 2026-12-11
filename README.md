@@ -28,6 +28,12 @@ npm start
 2. **Play with camera**: read the consent screen, agree, then sit still for the 30 second warm-up. Hints for lighting, motion and face not visible appear on screen. The game starts once confidence is above 0.
 3. HUD shows breathing rate, confidence and camera status. **Stop camera** is always visible.
 
+Extras:
+- **Breath gates:** walls with a gap that alternates high ("breathe in") and low ("breathe out"). Clear them for bonus points. Gates are free when there is no signal.
+- **Sound:** a soft tone follows your breathing, plus short effects for orbs, gates and the calm meter. Toggle with the Sound checkbox. Generated with Web Audio, no audio files.
+- **Pace guide:** a ring that grows for 4.5 s and shrinks for 4.5 s, as an optional game aid.
+- **Run summary:** score, gates, time calm, best calm streak and a meter chart after each run, plus a top-5 list kept in `localStorage` on this computer only. Game stats, not health measurements.
+
 Game rules (tunable in `src/renderer/calm.js`): steady 6 to 12 breaths/min fills the meter; uneven rate or breath timing drains it and causes a stumble; a weak signal pauses the meter and never penalises you.
 
 ## Layout

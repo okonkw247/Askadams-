@@ -16,6 +16,15 @@ const MAX_RISE = 250;
 const BASE_SPEED = 260;  // px/s at speedMul 1
 const PX_PER_METER = 40;
 
+// Breath gates: a wall with a gap either HIGH (breathe in to rise through it) or
+// LOW (breathe out to glide through it). Gaps alternate. The gap is generous
+// because the waveform is auto-scaled, and gates are free when there is no signal.
+const GATE_SPACING_PX = 1100;
+const GATE_HALF = 0.24;       // gap half-height as a fraction of the rise range
+const GATE_HIGH = 0.85;
+const GATE_LOW = 0.15;
+const GATE_BONUS = 25;
+
 // Rolling auto-gain: maps raw waveform values to 0..1 using the last few seconds.
 class WaveformNormalizer {
     constructor(windowS = 8) {
@@ -69,6 +78,13 @@ class Game {
         this.orbCount = 0;
         this.score = 0;
         this.orbs = [];
+        this.gates = [];
+        this.gateDist = GATE_SPACING_PX * 0.6; // first gate arrives a little sooner
+        this.gateHigh = true;
+        this.gatesPassed = 0;
+        this.gatesHit = 0;
+        this.hitT = 0;
+        this.events = [];        // drained by the app: 'gate-pass' | 'gate-hit' | 'orb'
         this.particles = [];
         this.nextOrbIn = 1;
         this.runPhase = 0;
@@ -95,7 +111,10 @@ class Game {
         for (const s of samples) this.norm.push(s.v, nowMs);
     }
 
-    get speed() { return BASE_SPEED * this.calm.speedMul; }
+    get speed() { return BASE_SPEED * this.calm.speedMul * (this.hitT > 0 ? 0.65 : 1); }
+
+    /** Returns and clears pending game events (for sound). */
+    drainEvents() { const e = this.events; this.events = []; return e; }
 
     update(dt, calmState, nowMs) {
         this.calm = calmState;
@@ -116,11 +135,44 @@ class Game {
         this.runPhase += sp * dt * 0.035;
 
         this.stumbleT = this.calm.stumbling ? this.stumbleT + dt : Math.max(0, this.stumbleT - dt * 2);
+        this.hitT = Math.max(0, this.hitT - dt);
 
-        // Orbs
+        // Gates
+        this.gateDist -= sp * dt;
+        if (this.gateDist <= 0) {
+            this.gates.push({ x: W + 40, f: this.gateHigh ? GATE_HIGH : GATE_LOW, done: false, result: null });
+            this.gateHigh = !this.gateHigh;
+            this.gateDist = GATE_SPACING_PX;
+        }
+        const signalOk = this.calm.mode !== 'no-signal';
+        for (const g of this.gates) {
+            g.x -= sp * dt;
+            if (!g.done && g.x <= RUNNER_X) {
+                g.done = true;
+                if (!signalOk) {
+                    g.result = 'free'; // no reading right now: never penalise
+                } else if (Math.abs(this.height - g.f) <= GATE_HALF) {
+                    g.result = 'pass';
+                    this.gatesPassed += 1;
+                    this.events.push('gate-pass');
+                    this.burst(RUNNER_X, this.runnerY(), 14, 150);
+                } else {
+                    g.result = 'hit';
+                    this.gatesHit += 1;
+                    this.hitT = 0.8;
+                    this.events.push('gate-hit');
+                }
+            }
+        }
+        this.gates = this.gates.filter((g) => g.x > -60);
+
+        // Orbs (not spawned right next to a gate)
         this.nextOrbIn -= dt;
         if (this.nextOrbIn <= 0) {
-            this.orbs.push({ x: W + 40, f: 0.1 + Math.random() * 0.8, taken: false, born: this.clock });
+            const nearGate = this.gates.some((g) => Math.abs(g.x - (W + 40)) < 220);
+            if (!nearGate) {
+                this.orbs.push({ x: W + 40, f: 0.1 + Math.random() * 0.8, taken: false, born: this.clock });
+            }
             this.nextOrbIn = 0.9 + Math.random() * 0.9;
         }
         const ry = this.runnerY();
@@ -131,6 +183,7 @@ class Game {
                 if (Math.hypot(o.x - RUNNER_X, oy - ry) < 38) {
                     o.taken = true;
                     this.orbCount += 1;
+                    this.events.push('orb');
                     this.burst(o.x, oy, 8, 45);
                 }
             }
@@ -148,7 +201,7 @@ class Game {
         for (const p of this.particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt; }
         this.particles = this.particles.filter((p) => p.life > 0);
 
-        this.score = Math.floor(this.distance) + this.orbCount * 10;
+        this.score = Math.floor(this.distance) + this.orbCount * 10 + this.gatesPassed * GATE_BONUS;
     }
 
     runnerY() { return GROUND_Y - 34 - this.height * MAX_RISE; }
@@ -173,10 +226,11 @@ class Game {
         c.save();
         c.beginPath(); c.rect(0, 0, W, H); c.clip();
 
-        const stumble = Math.min(1, this.stumbleT / 0.4);
+        const stumble = Math.max(Math.min(1, this.stumbleT / 0.4), Math.min(1, this.hitT / 0.4));
         if (stumble > 0) c.translate((Math.random() - 0.5) * 5 * stumble, (Math.random() - 0.5) * 5 * stumble);
 
         this.drawBackground(c);
+        this.drawGates(c);
         this.drawOrbs(c);
         this.drawParticles(c);
         this.drawRunner(c, stumble);
@@ -237,6 +291,29 @@ class Game {
         c.lineTo(W, GROUND_Y);
         c.closePath();
         c.fill();
+    }
+
+    drawGates(c) {
+        const half = GATE_HALF * MAX_RISE;
+        for (const g of this.gates) {
+            const cy = GROUND_Y - 34 - g.f * MAX_RISE;
+            const top = Math.max(0, cy - half);
+            const bottom = Math.min(GROUND_Y, cy + half);
+            const color = g.result === 'pass' ? '90,230,150' : g.result === 'hit' ? '255,110,110' : '94,225,255';
+            c.fillStyle = `rgba(${color},0.22)`;
+            c.strokeStyle = `rgba(${color},0.9)`;
+            c.lineWidth = 2;
+            c.fillRect(g.x - 13, 0, 26, top);
+            c.strokeRect(g.x - 13, -2, 26, top + 2);
+            c.fillRect(g.x - 13, bottom, 26, GROUND_Y - bottom);
+            c.strokeRect(g.x - 13, bottom, 26, GROUND_Y - bottom + 2);
+            if (!g.done) {
+                c.fillStyle = `rgba(${color},0.95)`;
+                c.font = '600 13px system-ui, sans-serif';
+                c.textAlign = 'center';
+                c.fillText(g.f > 0.5 ? 'breathe in' : 'breathe out', g.x, cy + 4);
+            }
+        }
     }
 
     drawOrbs(c) {

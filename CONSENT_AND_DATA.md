@@ -10,7 +10,7 @@ The game uses those values to move the runner and fill the calm meter. Nothing e
 
 ## What is stored
 
-Nothing. The app does not record, save or upload video, images, or breathing values. Frames are processed in memory and discarded. The only thing saved on disk is one UI preference (`localStorage`, "flip waveform"). Your API key is read from `.env` and is not written anywhere by the app.
+Nothing. The app does not record, save or upload video, images, or breathing values. Frames are processed in memory and discarded. The only things saved on disk are UI preferences (flip waveform, sound, pace guide) and the top-5 game scores (score and date), all in this app's `localStorage` on this computer. Breathing values are never saved. Your API key is read from `.env` and is not written anywhere by the app.
 
 ## What leaves the device
 
